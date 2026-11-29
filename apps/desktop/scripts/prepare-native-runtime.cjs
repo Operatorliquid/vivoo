@@ -52,11 +52,25 @@ async function prepareMediaMtx() {
   const extract = path.join(temporary, 'extract');
   fs.mkdirSync(extract);
   const result = process.platform === 'win32'
-    ? spawnSync('powershell', ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${archive.replaceAll("'", "''")}' -DestinationPath '${extract.replaceAll("'", "''")}'`], { stdio: 'inherit' })
+    ? extractWindowsZip(archive, extract)
     : spawnSync('tar', ['-xzf', archive, '-C', extract], { stdio: 'inherit' });
-  if (result.status !== 0) throw new Error('No se pudo extraer MediaMTX');
+  if (result.status !== 0 || !fs.existsSync(path.join(extract, executable('mediamtx')))) {
+    throw new Error('No se pudo extraer MediaMTX');
+  }
   copyExecutable(path.join(extract, executable('mediamtx')), path.join(binRoot, executable('mediamtx')));
   fs.rmSync(temporary, { recursive: true, force: true });
+}
+
+function extractWindowsZip(archive, extract) {
+  // Windows 10+ ships bsdtar, which reads zip archives. Use its absolute path:
+  // Git for Windows puts GNU tar (no zip support) earlier in PATH on CI runners.
+  // Expand-Archive is only a fallback: recent runner images break it under pwsh 7.
+  const systemTar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+  if (fs.existsSync(systemTar)) {
+    const result = spawnSync(systemTar, ['-xf', archive, '-C', extract], { stdio: 'inherit' });
+    if (result.status === 0) return result;
+  }
+  return spawnSync('powershell', ['-NoProfile', '-Command', `$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath '${archive.replaceAll("'", "''")}' -DestinationPath '${extract.replaceAll("'", "''")}'`], { stdio: 'inherit' });
 }
 
 async function main() {
