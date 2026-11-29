@@ -20,7 +20,7 @@ jobs:
       matrix:
         include:
           - label: macOS
-            os: macos-14
+            os: macos-15
             command: dist:mac
             artifact: macos
           - label: Windows
