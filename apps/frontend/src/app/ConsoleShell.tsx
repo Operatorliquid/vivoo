@@ -165,7 +165,8 @@ export function ConsoleShell({
             <button
               type="button"
               className="topbar__icon topbar__avatar"
-              aria-label="Configuración de la cuenta"
+              // El nombre accesible incluye las iniciales visibles (WCAG 2.5.3, etiqueta en el nombre).
+              aria-label={`${initials}, configuración de la cuenta`}
               onClick={() => goToSection('settings')}
             >
               <Avatar initials={initials} size="sm" />

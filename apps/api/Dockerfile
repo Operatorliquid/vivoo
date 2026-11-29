@@ -2,7 +2,11 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
-RUN groupadd --gid 10001 vivoo \
+# Apply Debian security fixes released after the base image was published.
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 vivoo \
     && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin vivoo \
     && mkdir -p /data/media \
     && chown -R vivoo:vivoo /app /data/media \

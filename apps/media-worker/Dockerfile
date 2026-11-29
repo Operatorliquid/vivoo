@@ -2,7 +2,9 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
+# Apply Debian security fixes released after the base image was published.
 RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends ffmpeg \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 vivoo \
