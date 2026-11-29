@@ -40,6 +40,8 @@ def get_current_agent(credentials: HTTPAuthorizationCredentials | None = Depends
     from services.store import store
     if not store.accept_camera_agent_token(camera["camera_id"], credentials.credentials):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Capture agent token was revoked")
+    if not account_service.owner_is_active(store.owner_id_for_camera(camera["camera_id"])):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="La cuenta del club está desactivada")
     return {"agent_id": f"camera-agent:{camera['camera_id']}", "camera_id": camera["camera_id"]}
 
 

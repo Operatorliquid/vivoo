@@ -84,6 +84,11 @@ class FileConfigurationPersistence:
         previous["runtime_state"] = runtime_state
         self._write(previous)
 
+    def delete_owner(self, owner_id: str) -> None:
+        # The local file adapter stores a single development club; removing it
+        # would also wipe the primary tenant, so additional tenants are memory-only.
+        del owner_id
+
     def _read_raw(self) -> dict[str, Any]:
         return json.loads(self.path.read_text(encoding="utf-8"))
 
@@ -360,6 +365,22 @@ class ConfigurationPersistence:
             "runtime_state": runtime_state[0] if runtime_state else None,
             "_secret_migration_required": migration_required,
         }
+
+    OWNER_TABLES = (
+        "courtvision_notifications",
+        "courtvision_notification_state",
+        "courtvision_buttons",
+        "courtvision_cameras",
+        "courtvision_fields",
+        "courtvision_runtime_state",
+        "courtvision_clubs",
+    )
+
+    def delete_owner(self, owner_id: str) -> None:
+        """Remove every configuration and runtime row of one club in a single transaction."""
+        with self._connect() as connection:
+            for table in self.OWNER_TABLES:
+                connection.execute(f"DELETE FROM {table} WHERE owner_id = %s", (owner_id,))
 
     def save_runtime_state(self, owner_id: str, runtime_state: dict[str, Any]) -> None:
         with self._connect() as connection:

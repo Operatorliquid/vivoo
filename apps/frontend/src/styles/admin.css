@@ -156,6 +156,20 @@
 .admin-status--attention i { background: var(--danger-500); }
 .admin-status--setup { background: var(--warn-50); color: var(--warn-600); }
 .admin-status--setup i { background: var(--warn-500); }
+.admin-status--inactive { background: var(--surface-2); color: var(--text-muted); }
+.admin-status--inactive i { background: var(--idle-500); }
+
+.admin-access-actions__list { display: flex; flex-direction: column; }
+.admin-access-actions__list li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-5); padding: var(--space-4) var(--space-5); border-top: 1px solid var(--line-soft); }
+.admin-access-actions__list li:first-child { border-top: 0; }
+.admin-access-actions__list li > div { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.admin-access-actions__list b { font-size: var(--text-sm); }
+.admin-access-actions__list small { color: var(--text-muted); font-size: var(--text-xs); line-height: 1.45; max-width: 62ch; }
+.admin-access-actions__copy { color: var(--text-secondary); font-size: var(--text-sm); line-height: 1.5; }
+.admin-access-actions__form { display: flex; flex-direction: column; gap: var(--space-4); }
+@media (max-width: 720px) {
+  .admin-access-actions__list li { align-items: flex-start; flex-direction: column; }
+}
 
 .admin-directory-head { display: flex; align-items: end; justify-content: space-between; gap: var(--space-5); }
 .admin-directory-head > div { display: flex; flex-direction: column; gap: 6px; }

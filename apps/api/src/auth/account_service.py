@@ -162,6 +162,39 @@ class MemoryAccountRepository:
             if row[0].user_id == user_id and row[2] is None:
                 self.sessions[token_hash] = (row[0], row[1], _now())
 
+    def account_by_id(self, user_id: str) -> Account | None:
+        return self.accounts.get(user_id)
+
+    def owner_id_for_user(self, user_id: str) -> str | None:
+        membership = self.memberships.get(user_id)
+        return membership[0] if membership else None
+
+    def set_active(self, user_id: str, active: bool) -> None:
+        account = self.accounts[user_id]
+        self.accounts[user_id] = Account(
+            account.id, account.email, account.password_hash, account.display_name, active, account.is_platform_admin
+        )
+        if not active:
+            for token_hash, row in list(self.sessions.items()):
+                if row[0].user_id == user_id and row[2] is None:
+                    self.sessions[token_hash] = (row[0], row[1], _now())
+
+    def owner_has_inactive_members_only(self, owner_id: str) -> bool:
+        members = [user_id for user_id, membership in self.memberships.items() if membership[0] == owner_id]
+        return bool(members) and not any(self.accounts[user_id].active for user_id in members if user_id in self.accounts)
+
+    def delete_account(self, user_id: str) -> None:
+        account = self.accounts.pop(user_id, None)
+        if account is not None:
+            self.email_index.pop(account.email.casefold(), None)
+        self.memberships.pop(user_id, None)
+        for token_hash, row in list(self.sessions.items()):
+            if row[0].user_id == user_id:
+                self.sessions.pop(token_hash, None)
+        for token_hash, row in list(self.resets.items()):
+            if row[0] == user_id:
+                self.resets.pop(token_hash, None)
+
 
 
 class PostgresAccountRepository:
@@ -312,6 +345,49 @@ class PostgresAccountRepository:
                 (user_id,),
             )
 
+    def account_by_id(self, user_id: str) -> Account | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT id,email,password_hash,display_name,active,is_platform_admin FROM courtvision_users WHERE id=%s",
+                (user_id,),
+            ).fetchone()
+        return Account(*row) if row else None
+
+    def owner_id_for_user(self, user_id: str) -> str | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT club_owner_id FROM courtvision_memberships WHERE user_id=%s ORDER BY created_at LIMIT 1",
+                (user_id,),
+            ).fetchone()
+        return str(row[0]) if row else None
+
+    def set_active(self, user_id: str, active: bool) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE courtvision_users SET active=%s,updated_at=now() WHERE id=%s",
+                (active, user_id),
+            )
+            if not active:
+                connection.execute(
+                    "UPDATE courtvision_owner_sessions SET revoked_at=now() WHERE user_id=%s AND revoked_at IS NULL",
+                    (user_id,),
+                )
+
+    def owner_has_inactive_members_only(self, owner_id: str) -> bool:
+        with self._connect() as connection:
+            row = connection.execute(
+                """SELECT count(*), count(*) FILTER (WHERE u.active)
+                   FROM courtvision_memberships m JOIN courtvision_users u ON u.id=m.user_id
+                   WHERE m.club_owner_id=%s""",
+                (owner_id,),
+            ).fetchone()
+        return bool(row and row[0] > 0 and row[1] == 0)
+
+    def delete_account(self, user_id: str) -> None:
+        # Memberships, sessions and password resets are removed by ON DELETE CASCADE.
+        with self._connect() as connection:
+            connection.execute("DELETE FROM courtvision_users WHERE id=%s", (user_id,))
+
 
 
 class AccountService:
@@ -436,6 +512,27 @@ class AccountService:
             return False
         self.repository.update_password(user_id, hash_password(password))
         return True
+
+    def customer_owner_id(self, user_id: str) -> str | None:
+        """Return the club owner id of a customer account, or None for unknown users and admins."""
+        account = self.repository.account_by_id(user_id)
+        if account is None or account.is_platform_admin:
+            return None
+        return self.repository.owner_id_for_user(user_id)
+
+    def set_customer_active(self, user_id: str, active: bool) -> None:
+        if self.customer_owner_id(user_id) is None:
+            raise LookupError("Cliente no encontrado")
+        self.repository.set_active(user_id, active)
+
+    def delete_customer_account(self, user_id: str) -> None:
+        if self.customer_owner_id(user_id) is None:
+            raise LookupError("Cliente no encontrado")
+        self.repository.delete_account(user_id)
+
+    def owner_is_active(self, owner_id: str) -> bool:
+        """A club is blocked only when it has members and every one of them is deactivated."""
+        return not self.repository.owner_has_inactive_members_only(owner_id)
 
 
 

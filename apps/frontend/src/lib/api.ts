@@ -65,7 +65,7 @@ export type AdminCustomer = {
   active: boolean;
   created_at: string | null;
   club: null | { id: string; name: string; city: string; logo_data_url: string };
-  status: 'operational' | 'attention' | 'setup';
+  status: 'operational' | 'attention' | 'setup' | 'inactive';
   last_seen_at: string | null;
   metrics: {
     courts: number;
@@ -327,6 +327,22 @@ export function createAdminCustomer(token: string, payload: {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}` },
     body: JSON.stringify(payload),
+  });
+}
+
+export function setAdminCustomerActive(token: string, customerId: string, active: boolean) {
+  return request<AdminCustomer>(`/admin/customers/${encodeURIComponent(customerId)}`, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ active }),
+  });
+}
+
+export function deleteAdminCustomer(token: string, customerId: string, confirmEmail: string) {
+  return request<void>(`/admin/customers/${encodeURIComponent(customerId)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ confirm_email: confirmEmail }),
   });
 }
 

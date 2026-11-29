@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
@@ -6,8 +8,12 @@ from auth.account_service import AuthContext, account_service
 from auth.dependencies import bearer, get_current_admin
 from routes.auth import LoginRequest, LoginResponse, OwnerUser
 from services.admin_store import admin_store
+from services.evolution_service import evolution_service
+from services.media_storage import media_storage
 from services.store import store
 
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/admin", tags=["Platform administration"])
 
@@ -84,3 +90,61 @@ def create_customer(payload: CustomerCreate, _current_admin: dict[str, str] = De
     if customer is None:
         raise HTTPException(status_code=500, detail="El usuario se creó, pero no pudimos leer su ficha")
     return customer
+
+
+class CustomerStatusUpdate(BaseModel):
+    active: bool
+
+
+class CustomerDeletion(BaseModel):
+    confirm_email: str = Field(min_length=3, max_length=320)
+
+
+def _customer_or_404(customer_id: str) -> tuple[dict, str]:
+    customer = admin_store.customer(customer_id)
+    owner_id = account_service.customer_owner_id(customer_id)
+    if customer is None or owner_id is None:
+        raise HTTPException(status_code=404, detail="Cliente no encontrado")
+    return customer, owner_id
+
+
+@router.patch("/customers/{customer_id}")
+def update_customer_status(
+    customer_id: str,
+    payload: CustomerStatusUpdate,
+    _current_admin: dict[str, str] = Depends(get_current_admin),
+):
+    """Deactivate (block dashboard, cameras and QR) or reactivate a club without losing data."""
+    _customer_or_404(customer_id)
+    account_service.set_customer_active(customer_id, payload.active)
+    customer = admin_store.customer(customer_id)
+    if customer is None:
+        raise HTTPException(status_code=404, detail="Cliente no encontrado")
+    return customer
+
+
+@router.delete("/customers/{customer_id}", status_code=204)
+def delete_customer(
+    customer_id: str,
+    payload: CustomerDeletion,
+    _current_admin: dict[str, str] = Depends(get_current_admin),
+):
+    """Permanently remove a club: account, configuration, media and WhatsApp session."""
+    customer, owner_id = _customer_or_404(customer_id)
+    if payload.confirm_email.strip().casefold() != str(customer["email"]).casefold():
+        raise HTTPException(status_code=422, detail="El email de confirmación no coincide con el del cliente")
+    if store.is_primary_owner(owner_id):
+        raise HTTPException(status_code=409, detail="La cuenta principal no puede eliminarse; podés desactivarla")
+    if store.owner_has_active_recording(owner_id):
+        raise HTTPException(status_code=409, detail="El cliente tiene una grabación en curso. Detenela antes de eliminarlo")
+
+    # Block every access first so nothing new is written while the data is removed.
+    account_service.set_customer_active(customer_id, False)
+    for storage_key in store.owner_storage_keys(owner_id):
+        media_storage.delete(storage_key)
+    try:
+        evolution_service.disconnect(owner_id)
+    except Exception:  # A missing WhatsApp session must not keep the account alive.
+        logger.warning("No se pudo cerrar la sesión de WhatsApp del cliente %s", owner_id, exc_info=True)
+    store.remove_owner(owner_id)
+    account_service.delete_customer_account(customer_id)

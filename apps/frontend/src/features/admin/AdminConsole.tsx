@@ -4,6 +4,7 @@ import { Brand, BrandMark } from '../../components/Brand';
 import { getAdminOverview } from '../../lib/api';
 import type { AdminCustomer, AdminOverview, OwnerSession } from '../../lib/api';
 import { CreateCustomerDialog } from './CreateCustomerDialog';
+import { CustomerAccessActions } from './CustomerAccessActions';
 
 type AdminSection = 'operation' | 'customers' | 'customer';
 
@@ -19,7 +20,7 @@ function navigate(path: string) {
   window.dispatchEvent(new PopStateEvent('popstate'));
 }
 
-const statusText = { operational: 'Operativo', attention: 'Requiere atención', setup: 'Sin configurar' } as const;
+const statusText = { operational: 'Operativo', attention: 'Requiere atención', setup: 'Sin configurar', inactive: 'Desactivado' } as const;
 
 function initials(value: string) {
   return value.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase() || 'TV';
@@ -137,7 +138,7 @@ function CustomersPage({ data, token, onCreated }: { data: AdminOverview; token:
   );
 }
 
-function CustomerPage({ customer }: { customer: AdminCustomer }) {
+function CustomerPage({ customer, token, onChanged, onDeleted }: { customer: AdminCustomer; token: string; onChanged: () => void; onDeleted: () => void }) {
   const club = customer.club?.name || 'Club sin configurar';
   return (
     <div className="page page-enter admin-page">
@@ -175,6 +176,7 @@ function CustomerPage({ customer }: { customer: AdminCustomer }) {
           {customer.metrics.highlights_pending} pendientes · {customer.metrics.highlights_failed} fallidos
         </Banner>
       ) : null}
+      <CustomerAccessActions customer={customer} token={token} onChanged={onChanged} onDeleted={onDeleted} />
     </div>
   );
 }
@@ -233,7 +235,7 @@ export function AdminConsole({ session, onLogout }: { session: OwnerSession; onL
           {!data && !error ? <div className="admin-loading"><Skeleton h={124} /><Skeleton h={260} /></div> : null}
           {data && route.section === 'operation' ? <OperationPage data={data} /> : null}
           {data && route.section === 'customers' ? <CustomersPage data={data} token={session.access_token} onCreated={() => void load()} /> : null}
-          {data && route.section === 'customer' && customer ? <CustomerPage customer={customer} /> : null}
+          {data && route.section === 'customer' && customer ? <CustomerPage customer={customer} token={session.access_token} onChanged={() => void load()} onDeleted={() => { navigate('/admin/customers'); void load(); }} /> : null}
           {data && route.section === 'customer' && !customer ? <EmptyState icon="search" title="Cliente no encontrado" action={<Button variant="secondary" size="sm" onClick={() => navigate('/admin/customers')}>Volver a clientes</Button>} /> : null}
         </main>
         <nav className="tab-nav admin-tab-nav" aria-label="Administración">

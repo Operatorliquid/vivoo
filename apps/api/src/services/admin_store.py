@@ -58,7 +58,9 @@ def _customer_view(
     failed_highlights = sum(1 for item in highlights if item.get("status") == "failed")
     pending_highlights = sum(1 for item in highlights if item.get("status") in {"requested", "processing"})
 
-    if not club or not fields:
+    if not account["active"]:
+        status = "inactive"
+    elif not club or not fields:
         status = "setup"
     elif offline > 0 or failed_highlights > 0:
         status = "attention"

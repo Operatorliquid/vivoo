@@ -1926,6 +1926,44 @@ class StoreRegistry:
             object.__setattr__(self, "_discovered", True)
         return list(self._tenants.values())
 
+    # --- Platform administration -------------------------------------------------
+
+    def is_primary_owner(self, owner_id: str) -> bool:
+        return str(owner_id) == str(self._primary.profile["id"])
+
+    def owner_has_active_recording(self, owner_id: str) -> bool:
+        tenant = self._tenants.get(str(owner_id))
+        return bool(tenant and tenant._active_session() is not None)
+
+    def owner_storage_keys(self, owner_id: str) -> list[str]:
+        """Every media object (full matches, clips and their sources) owned by one club."""
+        tenant = self.for_owner(str(owner_id))
+        keys = [item.storage_key for item in tenant.recordings.values()]
+        for highlight in tenant.highlights.values():
+            keys.extend((highlight.storage_key, highlight.source_storage_key))
+        return list(dict.fromkeys(key for key in keys if key))
+
+    def remove_owner(self, owner_id: str) -> None:
+        """Forget a club: persisted configuration, runtime state and the cached tenant."""
+        owner_id = str(owner_id)
+        if self.is_primary_owner(owner_id):
+            raise HTTPException(status_code=409, detail="La cuenta principal no puede eliminarse; podés desactivarla")
+        tenant = self.for_owner(owner_id)
+        if tenant.persistence:
+            tenant.persistence.delete_owner(owner_id)
+        self._tenants.pop(owner_id, None)
+
+    def owner_id_for_camera(self, camera_id: str) -> str:
+        return str(self._tenant_for_camera(str(camera_id)).profile["id"])
+
+    @staticmethod
+    def _assert_tenant_active(tenant: LocalStore, not_found_detail: str) -> LocalStore:
+        from auth.account_service import account_service
+
+        if not account_service.owner_is_active(str(tenant.profile["id"])):
+            raise HTTPException(status_code=404, detail=not_found_detail)
+        return tenant
+
     def _tenant_for_camera(self, camera_id: str, *, include_serial: bool = False) -> LocalStore:
         for tenant in self._all_tenants():
             if any(item["id"] == camera_id or (include_serial and item.get("serial_number") == camera_id) for item in tenant.cameras):
@@ -1935,7 +1973,7 @@ class StoreRegistry:
     def _tenant_for_field(self, field_token: str) -> LocalStore:
         for tenant in self._all_tenants():
             if any(item["field_token"] == field_token for item in tenant.fields):
-                return tenant
+                return self._assert_tenant_active(tenant, "QR de cancha no encontrado")
         raise HTTPException(status_code=404, detail="QR de cancha no encontrado")
 
     def _tenant_for_public_slug(self, public_slug: str) -> LocalStore:
@@ -1954,7 +1992,7 @@ class StoreRegistry:
     def _tenant_for_session_token(self, token: str) -> LocalStore:
         for tenant in self._all_tenants():
             if token in tenant.sessions_by_token:
-                return tenant
+                return self._assert_tenant_active(tenant, "Sesión no encontrada")
         raise HTTPException(status_code=404, detail="Sesión no encontrada")
 
     def _tenant_for_job(self, job_id: UUID) -> LocalStore:
