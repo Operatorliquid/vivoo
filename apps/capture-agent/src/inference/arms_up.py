@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-from collections import deque
 from dataclasses import dataclass
-from statistics import median
 
 
 LEFT_SHOULDER = 5
@@ -25,6 +23,7 @@ class PoseAssessment:
     left_wrist: tuple[float, float] | None = None
     right_wrist: tuple[float, float] | None = None
     wrist_spread_ratio: float = 0.0
+    arm_asymmetry_ratio: float = 0.0
 
 
 def assess_arms_up(
@@ -35,6 +34,9 @@ def assess_arms_up(
     roi: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0),
     min_person_height_ratio: float = 0.0,
     min_wrist_spread_ratio: float = 0.45,
+    min_elbow_lift_ratio: float = -0.22,
+    shoulder_confidence_factor: float = 1.0,
+    max_arm_asymmetry_ratio: float = 0.0,
 ) -> PoseAssessment:
     """Evaluate one COCO-17 pose using body-relative geometry.
 
@@ -60,7 +62,11 @@ def assess_arms_up(
 
     confidences = [float(point[2]) if len(point) > 2 else 1.0 for point in required]
     confidence = min(confidences)
-    if confidence < min_keypoint_confidence:
+    # Arms decide the gesture. Shoulders may be half out of the picture (a
+    # player right under the camera or at the edge), so they can be accepted
+    # with a lower confidence than elbows and wrists.
+    shoulder_floor = min_keypoint_confidence * max(0.0, min(1.0, shoulder_confidence_factor))
+    if min(confidences[2:]) < min_keypoint_confidence or min(confidences[:2]) < shoulder_floor:
         return PoseAssessment(False, confidence)
 
     left_shoulder, right_shoulder, left_elbow, right_elbow, left_wrist, right_wrist = required
@@ -99,11 +105,27 @@ def assess_arms_up(
             float(right_wrist[1]) / max(frame_height, 1),
         )
 
+    # A smash, a bandeja or a serve keeps one arm pointing at the ball while the
+    # racket arm stays cocked at shoulder height. A celebration lifts both arms
+    # to a similar height, which separates the two even when a smash is held
+    # longer than the gesture needs.
+    wrist_lifts = (
+        (float(left_shoulder[1]) - float(left_wrist[1])) / body_scale,
+        (float(right_shoulder[1]) - float(right_wrist[1])) / body_scale,
+    )
+    elbow_lifts = (
+        (float(left_shoulder[1]) - float(left_elbow[1])) / body_scale,
+        (float(right_shoulder[1]) - float(right_elbow[1])) / body_scale,
+    )
+    arm_asymmetry_ratio = max(abs(wrist_lifts[0] - wrist_lifts[1]), abs(elbow_lifts[0] - elbow_lifts[1]))
+    symmetric = max_arm_asymmetry_ratio <= 0 or arm_asymmetry_ratio <= max_arm_asymmetry_ratio
+
     raised = (
         float(left_wrist[1]) < float(left_shoulder[1]) - vertical_margin
         and float(right_wrist[1]) < float(right_shoulder[1]) - vertical_margin
-        and float(left_elbow[1]) < float(left_shoulder[1]) + body_scale * 0.22
-        and float(right_elbow[1]) < float(right_shoulder[1]) + body_scale * 0.22
+        and float(left_elbow[1]) < float(left_shoulder[1]) - body_scale * min_elbow_lift_ratio
+        and float(right_elbow[1]) < float(right_shoulder[1]) - body_scale * min_elbow_lift_ratio
+        and symmetric
         and float(left_wrist[1]) < float(left_elbow[1]) - body_scale * 0.05
         and float(right_wrist[1]) < float(right_elbow[1]) - body_scale * 0.05
         # A deliberate Vivoo gesture is a visible V. During smashes both hands
@@ -121,154 +143,5 @@ def assess_arms_up(
         normalized_left_wrist,
         normalized_right_wrist,
         wrist_spread_ratio,
+        arm_asymmetry_ratio,
     )
-
-
-class WristLiftTracker:
-    """Require upward movement from both wrists before accepting a held pose."""
-
-    def __init__(
-        self,
-        minimum_lift_ratio: float = 0.15,
-        minimum_local_motion: float = 0.10,
-        window_seconds: float = 3.0,
-    ) -> None:
-        self.minimum_lift_ratio = max(0.0, minimum_lift_ratio)
-        self.minimum_local_motion = max(0.0, minimum_local_motion)
-        self.window_seconds = max(0.5, window_seconds)
-        self._history: dict[int, deque[tuple[float, tuple[float, float], tuple[float, float]]]] = {}
-        self._qualified: set[int] = set()
-
-    def update(
-        self,
-        track_id: int,
-        raised: bool,
-        left_wrist: tuple[float, float] | None,
-        right_wrist: tuple[float, float] | None,
-        body_height_ratio: float,
-        local_motion_score: float,
-        observed_at: float,
-    ) -> bool:
-        if not raised:
-            self._qualified.discard(track_id)
-        if left_wrist is None or right_wrist is None:
-            return raised and track_id in self._qualified
-
-        history = self._history.setdefault(track_id, deque())
-        cutoff = observed_at - self.window_seconds
-        while history and history[0][0] < cutoff:
-            history.popleft()
-        lift = max(
-            (
-                min(previous_left[1] - left_wrist[1], previous_right[1] - right_wrist[1])
-                for _, previous_left, previous_right in history
-            ),
-            default=0.0,
-        )
-        history.append((observed_at, left_wrist, right_wrist))
-        relative_lift = lift / max(body_height_ratio, 0.1)
-        if (
-            raised
-            and relative_lift >= self.minimum_lift_ratio
-            and local_motion_score >= self.minimum_local_motion
-        ):
-            self._qualified.add(track_id)
-        return raised and track_id in self._qualified
-
-    def remove(self, track_id: int) -> None:
-        self._history.pop(track_id, None)
-        self._qualified.discard(track_id)
-
-
-class ArmsUpGate:
-    """Require a sustained gesture and one release before another trigger."""
-
-    def __init__(
-        self,
-        hold_seconds: float = 0.8,
-        cooldown_seconds: float = 15.0,
-        release_seconds: float = 0.45,
-        max_positive_gap_seconds: float = 0.35,
-    ) -> None:
-        self.hold_seconds = max(0.1, hold_seconds)
-        self.cooldown_seconds = max(0.0, cooldown_seconds)
-        self.release_seconds = max(0.1, release_seconds)
-        self.max_positive_gap_seconds = max(0.1, max_positive_gap_seconds)
-        self._raised_since: float | None = None
-        self._last_positive_at: float | None = None
-        self._released_since: float | None = None
-        self._last_trigger_at: float | None = None
-        self._armed = True
-        self._positive_confidences: list[float] = []
-
-    def update(self, raised: bool, confidence: float, observed_at: float) -> float | None:
-        if not raised:
-            self._raised_since = None
-            self._last_positive_at = None
-            self._positive_confidences.clear()
-            if self._released_since is None:
-                self._released_since = observed_at
-            if observed_at - self._released_since >= self.release_seconds:
-                self._armed = True
-            return None
-
-        self._released_since = None
-        if (
-            self._last_positive_at is None
-            or observed_at - self._last_positive_at > self.max_positive_gap_seconds
-        ):
-            self._raised_since = observed_at
-            self._positive_confidences.clear()
-        self._last_positive_at = observed_at
-        self._positive_confidences.append(confidence)
-        self._positive_confidences = self._positive_confidences[-30:]
-
-        if not self._armed or self._raised_since is None:
-            return None
-        if observed_at - self._raised_since < self.hold_seconds:
-            return None
-        if (
-            self._last_trigger_at is not None
-            and observed_at - self._last_trigger_at < self.cooldown_seconds
-        ):
-            return None
-
-        self._armed = False
-        self._last_trigger_at = observed_at
-        return float(median(self._positive_confidences))
-
-
-class GestureRearmLatch:
-    """Block another event until the whole frame has returned to a neutral pose.
-
-    Per-person tracking IDs can change while somebody keeps their arms raised.
-    This frame-level latch prevents a new tracker from treating that same held
-    pose as a fresh gesture. A real release starts a new gesture cycle
-    immediately: a fixed cooldown must never hide a second intentional gesture.
-
-    ``cooldown_seconds`` remains in the signature for compatibility with older
-    agent configurations. Duplicate suppression is now driven by the release,
-    which is both safer and easier for players to understand.
-    """
-
-    def __init__(self, cooldown_seconds: float = 15.0, release_seconds: float = 1.5) -> None:
-        self.cooldown_seconds = max(0.0, cooldown_seconds)
-        self.release_seconds = max(0.1, release_seconds)
-        self._armed = True
-        self._released_since: float | None = None
-        self._last_trigger_at: float | None = None
-
-    def update(self, any_raised: bool, has_candidate: bool, observed_at: float) -> bool:
-        if not any_raised:
-            if self._released_since is None:
-                self._released_since = observed_at
-            if observed_at - self._released_since >= self.release_seconds:
-                self._armed = True
-            return False
-
-        self._released_since = None
-        if not has_candidate or not self._armed:
-            return False
-        self._armed = False
-        self._last_trigger_at = observed_at
-        return True

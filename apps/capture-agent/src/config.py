@@ -10,6 +10,10 @@ import hashlib
 from camera.rtsp import build_rtsp_url
 
 
+# Generation of the detector thresholds stored in a configuration file.
+DETECTOR_PROFILE = 2
+
+
 @dataclass
 class CameraConfig:
     camera_id: str = ""
@@ -38,18 +42,25 @@ class AgentConfig:
     pose_model: str = "yolo26n-pose.pt"
     pose_device: str = "cpu"
     pose_image_size: int = 960
-    pose_person_confidence: float = 0.30
-    pose_keypoint_confidence: float = 0.35
+    pose_near_image_size: int = 0
+    pose_person_confidence: float = 0.25
+    pose_keypoint_confidence: float = 0.25
+    pose_shoulder_confidence_factor: float = 0.5
     pose_rotation_degrees: int = 0
     pose_roi: list[float] = field(default_factory=lambda: [0.0, 0.0, 1.0, 1.0])
-    pose_min_person_height_ratio: float = 0.06
-    pose_min_wrist_spread_ratio: float = 0.45
-    gesture_hold_seconds: float = 1.2
+    pose_far_zoom: bool = True
+    pose_far_zone: list[float] | None = None
+    pose_min_person_height_ratio: float = 0.03
+    pose_min_wrist_spread_ratio: float = 0.30
+    pose_max_arm_asymmetry_ratio: float = 0.45
+    gesture_hold_seconds: float = 1.0
     gesture_cooldown_seconds: float = 0.0
     gesture_release_seconds: float = 0.75
-    gesture_min_wrist_lift_ratio: float = 0.15
-    gesture_min_local_motion: float = 0.10
+    gesture_min_wrist_lift_ratio: float = 0.10
+    gesture_min_local_motion: float = 0.03
     gesture_max_gap_seconds: float = 0.9
+    gesture_merge_window_seconds: float = 5.0
+    detector_profile: int = DETECTOR_PROFILE
     camera: CameraConfig = field(default_factory=CameraConfig)
 
     @property
@@ -77,9 +88,24 @@ def camera_relay_url(base_url: str, camera_id: str) -> str:
     return urlunsplit((parsed.scheme, parsed.netloc, f"/{relay_path_name(camera_id)}", "", ""))
 
 
+# Thresholds of the first detector generation. They were tuned for a tracker
+# that followed players by identity and are too strict (or, for the rescue
+# presets, too loose) for the place-based engine, so an installation that still
+# carries them is moved to the current defaults once.
+_LEGACY_DETECTOR_KEYS = (
+    "pose_image_size", "pose_person_confidence", "pose_keypoint_confidence",
+    "pose_min_person_height_ratio", "pose_min_wrist_spread_ratio", "gesture_hold_seconds",
+    "gesture_min_wrist_lift_ratio", "gesture_min_local_motion",
+)
+
+
 def load_config(path: Path) -> AgentConfig:
     payload = json.loads(path.read_text(encoding="utf-8"))
     camera = CameraConfig(**payload.get("camera", {}))
+    if int(payload.get("detector_profile", 0) or 0) < DETECTOR_PROFILE:
+        payload = {key: value for key, value in payload.items() if key not in _LEGACY_DETECTOR_KEYS}
+    defaults = AgentConfig()
+    far_zone = payload.get("pose_far_zone")
     return AgentConfig(
         cloud_api_url=payload.get("cloud_api_url", "http://127.0.0.1:8000"),
         agent_token=payload.get("agent_token", ""),
@@ -88,14 +114,27 @@ def load_config(path: Path) -> AgentConfig:
         relay_rtsp_url=str(payload.get("relay_rtsp_url", "")),
         pose_model=str(payload.get("pose_model", "yolo26n-pose.pt")),
         pose_device=str(payload.get("pose_device", "cpu")),
-        pose_image_size=int(payload.get("pose_image_size", 960)),
-        pose_person_confidence=float(payload.get("pose_person_confidence", 0.30)),
-        pose_keypoint_confidence=float(payload.get("pose_keypoint_confidence", 0.35)),
+        pose_image_size=int(payload.get("pose_image_size", defaults.pose_image_size)),
+        pose_near_image_size=int(payload.get("pose_near_image_size", defaults.pose_near_image_size)),
+        pose_person_confidence=float(payload.get("pose_person_confidence", defaults.pose_person_confidence)),
+        pose_keypoint_confidence=float(payload.get("pose_keypoint_confidence", defaults.pose_keypoint_confidence)),
+        pose_shoulder_confidence_factor=float(
+            payload.get("pose_shoulder_confidence_factor", defaults.pose_shoulder_confidence_factor)
+        ),
         pose_rotation_degrees=int(payload.get("pose_rotation_degrees", 0)),
         pose_roi=normalize_roi(payload.get("pose_roi", [0.0, 0.0, 1.0, 1.0])),
-        pose_min_person_height_ratio=float(payload.get("pose_min_person_height_ratio", 0.06)),
-        pose_min_wrist_spread_ratio=float(payload.get("pose_min_wrist_spread_ratio", 0.45)),
-        gesture_hold_seconds=float(payload.get("gesture_hold_seconds", 1.2)),
+        pose_far_zoom=bool(payload.get("pose_far_zoom", True)),
+        pose_far_zone=normalize_roi(far_zone) if far_zone else None,
+        pose_min_person_height_ratio=float(
+            payload.get("pose_min_person_height_ratio", defaults.pose_min_person_height_ratio)
+        ),
+        pose_min_wrist_spread_ratio=float(
+            payload.get("pose_min_wrist_spread_ratio", defaults.pose_min_wrist_spread_ratio)
+        ),
+        pose_max_arm_asymmetry_ratio=float(
+            payload.get("pose_max_arm_asymmetry_ratio", defaults.pose_max_arm_asymmetry_ratio)
+        ),
+        gesture_hold_seconds=float(payload.get("gesture_hold_seconds", defaults.gesture_hold_seconds)),
         # Migrate the original conservative defaults. Rearming now depends on a
         # clear down/up cycle, so a valid second gesture is no longer hidden for
         # 15 seconds and 0.75 s of neutral pose is enough to start another one.
@@ -109,11 +148,75 @@ def load_config(path: Path) -> AgentConfig:
             if float(payload.get("gesture_release_seconds", 1.5)) == 1.5
             else float(payload.get("gesture_release_seconds", 0.75))
         ),
-        gesture_min_wrist_lift_ratio=float(payload.get("gesture_min_wrist_lift_ratio", 0.15)),
-        gesture_min_local_motion=float(payload.get("gesture_min_local_motion", 0.10)),
+        gesture_min_wrist_lift_ratio=float(
+            payload.get("gesture_min_wrist_lift_ratio", defaults.gesture_min_wrist_lift_ratio)
+        ),
+        gesture_min_local_motion=float(payload.get("gesture_min_local_motion", defaults.gesture_min_local_motion)),
         gesture_max_gap_seconds=float(payload.get("gesture_max_gap_seconds", 0.9)),
+        gesture_merge_window_seconds=float(
+            payload.get("gesture_merge_window_seconds", defaults.gesture_merge_window_seconds)
+        ),
+        detector_profile=DETECTOR_PROFILE,
         camera=camera,
     )
+
+
+# Detector settings the cloud may push to an installation: (type, minimum, maximum).
+DETECTOR_SETTINGS: dict[str, tuple[type, float, float]] = {
+    "pose_image_size": (int, 320, 1600),
+    "pose_near_image_size": (int, 0, 1600),
+    "pose_person_confidence": (float, 0.05, 0.9),
+    "pose_keypoint_confidence": (float, 0.05, 0.9),
+    "pose_shoulder_confidence_factor": (float, 0.0, 1.0),
+    "pose_far_zoom": (bool, 0, 1),
+    "pose_min_person_height_ratio": (float, 0.0, 0.5),
+    "pose_min_wrist_spread_ratio": (float, 0.0, 2.0),
+    "pose_max_arm_asymmetry_ratio": (float, 0.0, 2.0),
+    "gesture_hold_seconds": (float, 0.4, 5.0),
+    "gesture_release_seconds": (float, 0.2, 5.0),
+    "gesture_min_wrist_lift_ratio": (float, 0.0, 1.0),
+    "gesture_min_local_motion": (float, 0.0, 1.0),
+    "gesture_max_gap_seconds": (float, 0.2, 3.0),
+    "gesture_merge_window_seconds": (float, 0.0, 60.0),
+}
+
+
+def apply_detector_settings(config: AgentConfig, values: object) -> bool:
+    """Apply validated detector settings; return True when anything changed.
+
+    Unknown keys and values of the wrong type or out of range are ignored, so a
+    newer server can never leave an older installation without a detector.
+    """
+    if not isinstance(values, dict):
+        return False
+    changed = False
+    for key, (kind, minimum, maximum) in DETECTOR_SETTINGS.items():
+        if key not in values:
+            continue
+        raw = values[key]
+        if kind is bool:
+            if not isinstance(raw, bool):
+                continue
+            value: object = raw
+        else:
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                continue
+            if not minimum <= float(raw) <= maximum:
+                continue
+            value = int(raw) if kind is int else float(raw)
+        if getattr(config, key) != value:
+            setattr(config, key, value)
+            changed = True
+    if "pose_far_zone" in values:
+        raw_zone = values["pose_far_zone"]
+        try:
+            zone = normalize_roi(raw_zone) if raw_zone else None
+        except (TypeError, ValueError):
+            zone = config.pose_far_zone
+        if zone != config.pose_far_zone:
+            config.pose_far_zone = zone
+            changed = True
+    return changed
 
 
 def normalize_roi(value: object) -> list[float]:

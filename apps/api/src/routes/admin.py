@@ -1,4 +1,5 @@
 import logging
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
@@ -8,6 +9,7 @@ from auth.account_service import AuthContext, account_service
 from auth.dependencies import bearer, get_current_admin
 from routes.auth import LoginRequest, LoginResponse, OwnerUser
 from services.admin_store import admin_store
+from services.detector_presets import detector_settings
 from services.evolution_service import evolution_service
 from services.media_storage import media_storage
 from services.store import store
@@ -148,3 +150,28 @@ def delete_customer(
         logger.warning("No se pudo cerrar la sesión de WhatsApp del cliente %s", owner_id, exc_info=True)
     store.remove_owner(owner_id)
     account_service.delete_customer_account(customer_id)
+
+
+class CameraDetectorUpdate(BaseModel):
+    preset: Literal["balanced", "strict", "sensitive"] | None = None
+    far_zone: list[float] | None = None
+    overrides: dict[str, float | bool] | None = None
+
+
+@router.patch("/customers/{customer_id}/cameras/{camera_id}/detector")
+def update_camera_detector(
+    customer_id: str,
+    camera_id: str,
+    payload: CameraDetectorUpdate,
+    _current_admin: dict[str, str] = Depends(get_current_admin),
+):
+    """Tune one camera's gesture detector remotely; its agent applies it within seconds."""
+    _customer, owner_id = _customer_or_404(customer_id)
+    camera = store.update_camera_detector(owner_id, camera_id, payload.model_dump(exclude_unset=True))
+    return {
+        "id": camera["id"],
+        "detector_preset": camera["detector_preset"],
+        "detector_far_zone": camera["detector_far_zone"],
+        "detector_overrides": camera["detector_overrides"],
+        "detector": detector_settings(camera),
+    }

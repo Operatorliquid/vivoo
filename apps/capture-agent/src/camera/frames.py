@@ -13,8 +13,15 @@ def stream_bgr_frames(
     height: int = 360,
     fps: int = 5,
     rotation_degrees: int = 0,
+    drop_stale: bool | None = None,
 ) -> Iterator[object]:
-    """Decode RTSP with FFmpeg TCP transport and yield BGR NumPy frames."""
+    """Decode RTSP with FFmpeg TCP transport and yield BGR NumPy frames.
+
+    Live sources drop stale frames: when inference is slower than the camera,
+    the consumer always receives the newest picture instead of an ever-growing
+    backlog (which made gestures arrive seconds late on slower computers).
+    Files are decoded frame by frame so evaluations stay deterministic.
+    """
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise OSError("FFmpeg no está instalado en el equipo local")
@@ -56,19 +63,45 @@ def stream_bgr_frames(
         stdin=subprocess.DEVNULL,
     )
     frame_size = width * height * 3
+    if drop_stale is None:
+        drop_stale = rtsp_url.lower().startswith(("rtsp://", "rtsps://"))
+
+    def read_frame() -> object | None:
+        chunks = bytearray()
+        while len(chunks) < frame_size and not stop_event.is_set():
+            part = process.stdout.read(frame_size - len(chunks))
+            if not part:
+                break
+            chunks.extend(part)
+        if len(chunks) != frame_size:
+            return None
+        return np.frombuffer(chunks, dtype=np.uint8).reshape((height, width, 3))
+
     try:
         if process.stdout is None:
             raise OSError("FFmpeg no abrió la salida de video")
-        while not stop_event.is_set():
-            chunks = bytearray()
-            while len(chunks) < frame_size and not stop_event.is_set():
-                part = process.stdout.read(frame_size - len(chunks))
-                if not part:
+        if not drop_stale:
+            while not stop_event.is_set():
+                frame = read_frame()
+                if frame is None:
                     break
-                chunks.extend(part)
-            if len(chunks) != frame_size:
-                break
-            yield np.frombuffer(chunks, dtype=np.uint8).reshape((height, width, 3))
+                yield frame
+        else:
+            latest = _LatestFrame()
+            reader = threading.Thread(
+                target=_drain_frames,
+                args=(read_frame, latest, stop_event),
+                name="courtvision-frames",
+                daemon=True,
+            )
+            reader.start()
+            while not stop_event.is_set():
+                frame = latest.take(timeout=1.0)
+                if frame is None:
+                    if latest.finished:
+                        break
+                    continue
+                yield frame
     finally:
         if process.poll() is None:
             process.terminate()
@@ -78,3 +111,45 @@ def stream_bgr_frames(
                 process.kill()
         if process.stdout:
             process.stdout.close()
+
+
+class _LatestFrame:
+    """Single-slot mailbox: a newer frame replaces one that was never consumed."""
+
+    def __init__(self) -> None:
+        self._condition = threading.Condition()
+        self._frame: object | None = None
+        self.finished = False
+        self.dropped = 0
+
+    def put(self, frame: object) -> None:
+        with self._condition:
+            if self._frame is not None:
+                self.dropped += 1
+            self._frame = frame
+            self._condition.notify()
+
+    def finish(self) -> None:
+        with self._condition:
+            self.finished = True
+            self._condition.notify()
+
+    def take(self, timeout: float) -> object | None:
+        with self._condition:
+            if self._frame is None and not self.finished:
+                self._condition.wait(timeout)
+            frame, self._frame = self._frame, None
+            return frame
+
+
+def _drain_frames(read_frame, latest: _LatestFrame, stop_event: threading.Event) -> None:
+    try:
+        while not stop_event.is_set():
+            frame = read_frame()
+            if frame is None:
+                break
+            latest.put(frame)
+    except (OSError, ValueError):
+        pass
+    finally:
+        latest.finish()

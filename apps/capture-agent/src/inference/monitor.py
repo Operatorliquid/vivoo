@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 import threading
 import time
 
-from inference.arms_up import ArmsUpGate, GestureRearmLatch, WristLiftTracker
+from inference.engine import GestureEngine
 from inference.yolo_pose import PoseDetectorUnavailable, YoloPoseDetector
 
 
@@ -17,12 +17,13 @@ class GestureMonitor:
         on_gesture: Callable[[float, datetime], None],
         on_status: Callable[[str, str], None],
         on_observation: Callable[[bool, float, int, int, float, float, datetime], None] | None = None,
-        hold_seconds: float = 0.8,
-        cooldown_seconds: float = 15.0,
-        release_seconds: float = 1.5,
-        minimum_wrist_lift_ratio: float = 0.15,
-        minimum_local_motion: float = 0.10,
+        hold_seconds: float = 1.0,
+        cooldown_seconds: float = 0.0,
+        release_seconds: float = 0.75,
+        minimum_wrist_lift_ratio: float = 0.10,
+        minimum_local_motion: float = 0.03,
         max_positive_gap_seconds: float = 0.9,
+        merge_window_seconds: float = 5.0,
     ) -> None:
         self.detector = detector
         self.on_gesture = on_gesture
@@ -34,10 +35,15 @@ class GestureMonitor:
         self.minimum_wrist_lift_ratio = minimum_wrist_lift_ratio
         self.minimum_local_motion = minimum_local_motion
         self.max_positive_gap_seconds = max_positive_gap_seconds
-        self._gates: dict[int, ArmsUpGate] = {}
-        self._track_seen_at: dict[int, float] = {}
-        self._rearm_latch = GestureRearmLatch(cooldown_seconds, release_seconds)
-        self._wrist_lifts = WristLiftTracker(minimum_wrist_lift_ratio, minimum_local_motion)
+        self._engine = GestureEngine(
+            hold_seconds,
+            cooldown_seconds,
+            release_seconds,
+            minimum_wrist_lift_ratio,
+            minimum_local_motion,
+            max_positive_gap_seconds,
+            merge_window_seconds,
+        )
         self._frame_times: deque[float] = deque(maxlen=60)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -66,13 +72,7 @@ class GestureMonitor:
         self.stop()
         self._source = source
         self._last_status = None
-        self._gates.clear()
-        self._track_seen_at.clear()
-        self._rearm_latch = GestureRearmLatch(self.cooldown_seconds, self.release_seconds)
-        self._wrist_lifts = WristLiftTracker(
-            self.minimum_wrist_lift_ratio,
-            self.minimum_local_motion,
-        )
+        self._engine.reset()
         self._frame_times.clear()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="courtvision-pose", daemon=True)
@@ -98,7 +98,9 @@ class GestureMonitor:
                     if len(self._frame_times) > 1:
                         elapsed = self._frame_times[-1] - self._frame_times[0]
                         fps = (len(self._frame_times) - 1) / elapsed if elapsed > 0 else 0.0
-                    if len(self._frame_times) >= 10 and fps < 2.5:
+                    # The engine works from 2 FPS; below that a one-second gesture
+                    # can fall between frames, so the dashboard is told.
+                    if len(self._frame_times) >= 10 and fps < 1.8:
                         self._set_status("degraded", f"Detector lento · {fps:.1f} FPS")
                     else:
                         self._set_status("running", "Analizando gesto de brazos")
@@ -114,39 +116,9 @@ class GestureMonitor:
                             datetime.now(timezone.utc),
                         )
 
-                    candidates: list[float] = []
-                    qualifying_raised = False
-                    for person in frame.persons:
-                        gate = self._gates.setdefault(
-                            person.track_id,
-                            ArmsUpGate(
-                                self.hold_seconds,
-                                0.0,
-                                max_positive_gap_seconds=self.max_positive_gap_seconds,
-                            ),
-                        )
-                        self._track_seen_at[person.track_id] = now
-                        qualified = self._wrist_lifts.update(
-                            person.track_id,
-                            person.raised,
-                            person.left_wrist,
-                            person.right_wrist,
-                            person.body_height_ratio,
-                            person.local_motion_score,
-                            now,
-                        )
-                        qualifying_raised = qualifying_raised or qualified
-                        confidence = gate.update(qualified, person.confidence, now)
-                        if confidence is not None:
-                            candidates.append(confidence)
-                    for track_id, last_seen in list(self._track_seen_at.items()):
-                        if now - last_seen > 3.0:
-                            self._track_seen_at.pop(track_id, None)
-                            self._gates.pop(track_id, None)
-                            self._wrist_lifts.remove(track_id)
-
-                    if self._rearm_latch.update(qualifying_raised, bool(candidates), now):
-                        self.on_gesture(max(candidates), datetime.now(timezone.utc))
+                    confidence = self._engine.update(frame.persons, now)
+                    if confidence is not None:
+                        self.on_gesture(confidence, datetime.now(timezone.utc))
                 if not self._stop.wait(2.0):
                     self._set_status("reconnecting", "Reconectando el detector a la cámara")
             except PoseDetectorUnavailable as error:

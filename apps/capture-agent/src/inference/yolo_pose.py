@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from collections import deque
 from dataclasses import dataclass
 import threading
@@ -8,7 +8,6 @@ import time
 
 from camera.frames import stream_bgr_frames
 from inference.arms_up import PoseAssessment, assess_arms_up
-from inference.tracking import CentroidTracker
 
 
 class PoseDetectorUnavailable(RuntimeError):
@@ -16,8 +15,16 @@ class PoseDetectorUnavailable(RuntimeError):
 
 
 @dataclass(frozen=True)
+class RawPerson:
+    """One detection in full-frame pixel coordinates, before any gesture logic."""
+
+    keypoints: list[list[float]]
+    box: tuple[float, float, float, float]
+    score: float = 1.0
+
+
+@dataclass(frozen=True)
 class PosePerson:
-    track_id: int
     raised: bool
     confidence: float
     inside_roi: bool
@@ -25,6 +32,7 @@ class PosePerson:
     left_wrist: tuple[float, float] | None = None
     right_wrist: tuple[float, float] | None = None
     local_motion_score: float = 0.0
+    center: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -49,7 +57,15 @@ class YoloPoseDetector:
         roi: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0),
         min_person_height_ratio: float = 0.06,
         min_wrist_spread_ratio: float = 0.45,
+        far_zoom: bool = True,
+        far_zone: tuple[float, float, float, float] | None = None,
+        near_image_size: int = 0,
+        shoulder_confidence_factor: float = 0.5,
+        max_arm_asymmetry_ratio: float = 0.45,
     ) -> None:
+        self.far_zoom = far_zoom
+        self.far_zone = far_zone
+        self.near_image_size = near_image_size if near_image_size > 0 else image_size
         self.model_name = model_name
         self.device = device
         self.image_size = image_size
@@ -60,7 +76,14 @@ class YoloPoseDetector:
         self.min_person_height_ratio = min_person_height_ratio
         self.min_wrist_spread_ratio = min_wrist_spread_ratio
         self._model = None
-        self._tracker = CentroidTracker()
+        self._builder = PoseFrameBuilder(
+            keypoint_confidence,
+            roi,
+            min_person_height_ratio,
+            min_wrist_spread_ratio,
+            shoulder_confidence_factor=shoulder_confidence_factor,
+            max_arm_asymmetry_ratio=max_arm_asymmetry_ratio,
+        )
 
     def _load_model(self):
         if self._model is not None:
@@ -74,11 +97,20 @@ class YoloPoseDetector:
         self._model = YOLO(self.model_name)
         return self._model
 
-    def stream(self, source: str, stop_event: threading.Event) -> Iterator[PoseFrame]:
+    def stream(
+        self,
+        source: str,
+        stop_event: threading.Event,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> Iterator[PoseFrame]:
         model = self._load_model()
-        self._tracker.reset()
-        frame_history: deque[object] = deque(maxlen=6)
-        detector_width = max(640, self.image_size)
+        self._builder.reset()
+        # About one second of history at the 5 FPS the decoder delivers.
+        frame_history: deque[tuple[float, object]] = deque(maxlen=7)
+        # The far zoom crops the decoded picture, so it needs more pixels than
+        # the model input. 1920 px keeps a far player at twice the size the
+        # single-pass detector saw, without the cost of decoding raw 2K/4K.
+        detector_width = max(640, self.image_size, 1920 if self.far_zoom else 0)
         detector_height = max(360, round(detector_width * 9 / 16))
         for frame in stream_bgr_frames(
             source,
@@ -89,72 +121,229 @@ class YoloPoseDetector:
         ):
             if stop_event.is_set():
                 break
-            reference_frame = frame_history[0] if len(frame_history) == frame_history.maxlen else None
-            frame_history.append(frame.copy())
+            now = clock()
+            reference_frame = reference_for(frame_history, now)
+            frame_history.append((now, frame))
             inference_started = time.perf_counter()
-            results = model.predict(
-                source=frame,
-                imgsz=self.image_size,
-                conf=self.person_confidence,
-                device=self.device,
-                verbose=False,
-            )
+            people = self.detect(model, frame)
             inference_ms = (time.perf_counter() - inference_started) * 1000
-            if not results:
-                self._tracker.update([])
-                yield PoseFrame(False, 0.0, 0, inference_ms=inference_ms)
-                continue
-            result = results[0]
-            keypoints = getattr(result, "keypoints", None)
-            if keypoints is None or keypoints.data is None:
-                self._tracker.update([])
-                yield PoseFrame(False, 0.0, 0, inference_ms=inference_ms)
-                continue
-            people = keypoints.data.detach().cpu().tolist()
-            frame_height, frame_width = frame.shape[:2]
-            assessments: list[PoseAssessment] = [
-                assess_arms_up(
-                    person,
-                    self.keypoint_confidence,
-                    frame_size=(frame_width, frame_height),
-                    roi=self.roi,
-                    min_person_height_ratio=self.min_person_height_ratio,
-                    min_wrist_spread_ratio=self.min_wrist_spread_ratio,
-                )
-                for person in people
-            ]
-            centered = [(index, assessment.center) for index, assessment in enumerate(assessments) if assessment.center is not None]
-            track_ids = self._tracker.update([center for _, center in centered if center is not None])
-            assigned = {assessment_index: track_id for (assessment_index, _), track_id in zip(centered, track_ids)}
-            persons = tuple(
-                PosePerson(
-                    track_id=assigned[index],
-                    raised=assessment.raised,
-                    confidence=assessment.confidence,
-                    inside_roi=assessment.inside_roi,
-                    body_height_ratio=assessment.body_height_ratio,
-                    left_wrist=assessment.left_wrist,
-                    right_wrist=assessment.right_wrist,
-                    local_motion_score=local_patch_motion(
-                        frame,
-                        reference_frame,
-                        assessment.left_wrist,
-                        assessment.right_wrist,
-                    ),
-                )
-                for index, assessment in enumerate(assessments)
-                if index in assigned
+            yield self._builder.build(people, frame, reference_frame, inference_ms)
+
+    def detect(self, model: object, frame: object) -> list[RawPerson]:
+        """Run the full-frame pass and, when enabled, the zoomed pass over the far band."""
+        band = far_band(self.roi, self.far_zone, frame.shape[1], frame.shape[0]) if self.far_zoom else None
+        if band is None:
+            return merge_detections(self._predict(model, frame, 0, 0, self.image_size), [], None)
+        # With the far side covered by the zoomed pass, the full picture only
+        # has to find near players, who are large: it can run at a smaller size.
+        people = self._predict(model, frame, 0, 0, self.near_image_size)
+        left, top, right, bottom = band
+        zoomed = self._predict(model, _contiguous(frame[top:bottom, left:right]), left, top, self.image_size)
+        return merge_detections(people, zoomed, band)
+
+    def _predict(self, model: object, image: object, offset_x: int, offset_y: int, image_size: int) -> list[RawPerson]:
+        results = model.predict(
+            source=image,
+            imgsz=image_size,
+            conf=self.person_confidence,
+            device=self.device,
+            verbose=False,
+        )
+        if not results:
+            return []
+        result = results[0]
+        keypoints = getattr(result, "keypoints", None)
+        boxes = getattr(result, "boxes", None)
+        if keypoints is None or keypoints.data is None:
+            return []
+        points = keypoints.data.detach().cpu().tolist()
+        rectangles = boxes.xyxy.detach().cpu().tolist() if boxes is not None else []
+        scores = boxes.conf.detach().cpu().tolist() if boxes is not None else []
+        people: list[RawPerson] = []
+        for index, person in enumerate(points):
+            shifted = [[point[0] + offset_x, point[1] + offset_y, *point[2:]] for point in person]
+            if index < len(rectangles):
+                x1, y1, x2, y2 = rectangles[index]
+                box = (x1 + offset_x, y1 + offset_y, x2 + offset_x, y2 + offset_y)
+            else:
+                box = keypoint_box(shifted)
+            people.append(RawPerson(shifted, box, float(scores[index]) if index < len(scores) else 1.0))
+        return people
+
+
+def reference_for(history: deque[tuple[float, object]], now: float, seconds: float = 1.0) -> object | None:
+    """Return the newest frame that is at least ``seconds`` old (motion baseline)."""
+    reference = None
+    for captured_at, frame in history:
+        if now - captured_at >= seconds:
+            reference = frame
+        else:
+            break
+    return reference
+
+
+def keypoint_box(keypoints: list[list[float]]) -> tuple[float, float, float, float]:
+    xs = [float(point[0]) for point in keypoints]
+    ys = [float(point[1]) for point in keypoints]
+    return (min(xs), min(ys), max(xs), max(ys)) if xs else (0.0, 0.0, 0.0, 0.0)
+
+
+def far_band(
+    roi: tuple[float, float, float, float],
+    far_zone: tuple[float, float, float, float] | None,
+    frame_width: int,
+    frame_height: int,
+) -> tuple[int, int, int, int] | None:
+    """Pixel rectangle of the far side of the court, analysed a second time zoomed in.
+
+    Fixed court cameras look along the court: far players are at the top of the
+    calibrated zone, several times smaller than near players, and perspective
+    squeezes the far baseline towards the centre. Without an explicit zone the
+    band is the top 40 % of the calibrated zone and its central 64 %.
+    """
+    if far_zone is not None:
+        left, top, right, bottom = far_zone
+    else:
+        roi_left, roi_top, roi_right, roi_bottom = roi
+        width = roi_right - roi_left
+        left = roi_left + width * 0.18
+        right = roi_right - width * 0.18
+        top = roi_top
+        bottom = roi_top + (roi_bottom - roi_top) * 0.40
+    rectangle = (
+        max(0, int(left * frame_width)),
+        max(0, int(top * frame_height)),
+        min(frame_width, int(right * frame_width)),
+        min(frame_height, int(bottom * frame_height)),
+    )
+    if rectangle[2] - rectangle[0] < 64 or rectangle[3] - rectangle[1] < 64:
+        return None
+    return rectangle
+
+
+def _iou(first: tuple[float, float, float, float], second: tuple[float, float, float, float]) -> float:
+    width = min(first[2], second[2]) - max(first[0], second[0])
+    height = min(first[3], second[3]) - max(first[1], second[1])
+    if width <= 0 or height <= 0:
+        return 0.0
+    intersection = width * height
+    union = (first[2] - first[0]) * (first[3] - first[1]) + (second[2] - second[0]) * (second[3] - second[1]) - intersection
+    return intersection / union if union > 0 else 0.0
+
+
+def _same_person(first: RawPerson, second: RawPerson) -> bool:
+    if _iou(first.box, second.box) >= 0.45:
+        return True
+    # A truncated or partial box sits inside the complete one.
+    for inner, outer in ((first, second), (second, first)):
+        center_x = (inner.box[0] + inner.box[2]) / 2
+        center_y = (inner.box[1] + inner.box[3]) / 2
+        inside = outer.box[0] <= center_x <= outer.box[2] and outer.box[1] <= center_y <= outer.box[3]
+        inner_area = max(1.0, (inner.box[2] - inner.box[0]) * (inner.box[3] - inner.box[1]))
+        outer_area = max(1.0, (outer.box[2] - outer.box[0]) * (outer.box[3] - outer.box[1]))
+        if inside and inner_area / outer_area >= 0.25:
+            return True
+    return False
+
+
+def merge_detections(
+    full_frame: list[RawPerson],
+    zoomed: list[RawPerson],
+    band: tuple[int, int, int, int] | None,
+) -> list[RawPerson]:
+    """Combine both passes into one detection per person.
+
+    The zoomed pass wins inside the far band (it sees more detail) unless its
+    box is cut by the lower edge of the band, where the full-frame pass has the
+    whole body. Duplicates within a pass are collapsed to the best score.
+    """
+    ranked: list[tuple[float, RawPerson]] = []
+    for person in full_frame:
+        ranked.append((person.score, person))
+    for person in zoomed:
+        cut_by_band = band is not None and person.box[3] >= band[3] - 4
+        ranked.append((person.score + (-1.0 if cut_by_band else 1.0), person))
+    merged: list[RawPerson] = []
+    for _, person in sorted(ranked, key=lambda item: item[0], reverse=True):
+        if not any(_same_person(person, kept) for kept in merged):
+            merged.append(person)
+    return merged
+
+
+class PoseFrameBuilder:
+    """Pure post-processing: raw keypoints of one frame -> tracked, assessed people."""
+
+    def __init__(
+        self,
+        keypoint_confidence: float = 0.35,
+        roi: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0),
+        min_person_height_ratio: float = 0.06,
+        min_wrist_spread_ratio: float = 0.45,
+        shoulder_confidence_factor: float = 0.5,
+        max_arm_asymmetry_ratio: float = 0.45,
+    ) -> None:
+        self.keypoint_confidence = keypoint_confidence
+        self.roi = roi
+        self.min_person_height_ratio = min_person_height_ratio
+        self.min_wrist_spread_ratio = min_wrist_spread_ratio
+        self.shoulder_confidence_factor = shoulder_confidence_factor
+        self.max_arm_asymmetry_ratio = max_arm_asymmetry_ratio
+
+    def reset(self) -> None:
+        return
+
+    def build(
+        self,
+        people: list[RawPerson] | list[list[list[float]]],
+        frame: object,
+        reference_frame: object | None,
+        inference_ms: float = 0.0,
+    ) -> PoseFrame:
+        frame_height, frame_width = frame.shape[:2]
+        keypoint_sets = [person.keypoints if isinstance(person, RawPerson) else person for person in people]
+        assessments: list[PoseAssessment] = [
+            assess_arms_up(
+                person,
+                self.keypoint_confidence,
+                frame_size=(frame_width, frame_height),
+                roi=self.roi,
+                min_person_height_ratio=self.min_person_height_ratio,
+                min_wrist_spread_ratio=self.min_wrist_spread_ratio,
+                shoulder_confidence_factor=self.shoulder_confidence_factor,
+                max_arm_asymmetry_ratio=self.max_arm_asymmetry_ratio,
             )
-            raised = [assessment for assessment in assessments if assessment.raised]
-            best = max(raised, key=lambda item: item.confidence, default=None)
-            yield PoseFrame(
-                bool(best),
-                best.confidence if best else 0.0,
-                len(people),
-                tracked_people=len(persons),
-                inference_ms=inference_ms,
-                persons=persons,
+            for person in keypoint_sets
+        ]
+        persons = tuple(
+            PosePerson(
+                raised=assessment.raised,
+                confidence=assessment.confidence,
+                inside_roi=assessment.inside_roi,
+                body_height_ratio=assessment.body_height_ratio,
+                left_wrist=assessment.left_wrist,
+                right_wrist=assessment.right_wrist,
+                local_motion_score=local_patch_motion(
+                    frame,
+                    reference_frame,
+                    assessment.left_wrist,
+                    assessment.right_wrist,
+                    assessment.body_height_ratio,
+                ),
+                center=assessment.center,
             )
+            for assessment in assessments
+            if assessment.center is not None
+        )
+        raised = [assessment for assessment in assessments if assessment.raised]
+        best = max(raised, key=lambda item: item.confidence, default=None)
+        return PoseFrame(
+            bool(best),
+            best.confidence if best else 0.0,
+            len(people),
+            tracked_people=len(persons),
+            inference_ms=inference_ms,
+            persons=persons,
+        )
 
 
 def local_patch_motion(
@@ -162,15 +351,23 @@ def local_patch_motion(
     reference_frame: object | None,
     left_wrist: tuple[float, float] | None,
     right_wrist: tuple[float, float] | None,
+    body_height_ratio: float = 0.0,
 ) -> float:
-    """Measure real image change around both predicted wrists over about one second."""
+    """Measure real image change around both predicted wrists over about one second.
+
+    The patch scales with the person: a fixed patch was larger than a whole
+    far player, which diluted their arm movement below any usable threshold.
+    """
     if reference_frame is None or left_wrist is None or right_wrist is None:
         return 0.0
     try:
         import numpy as np
 
         height, width = frame.shape[:2]
-        radius = max(6, min(height, width) // 32)
+        if body_height_ratio > 0:
+            radius = max(3, min(min(height, width) // 24, round(body_height_ratio * height * 0.12)))
+        else:
+            radius = max(6, min(height, width) // 32)
         scores: list[float] = []
         for normalized_x, normalized_y in (left_wrist, right_wrist):
             x = int(normalized_x * width)
@@ -185,3 +382,12 @@ def local_patch_motion(
         return min(scores, default=0.0)
     except (AttributeError, TypeError, ValueError):
         return 0.0
+
+
+def _contiguous(image: object) -> object:
+    try:
+        import numpy as np
+
+        return np.ascontiguousarray(image)
+    except ImportError:  # pragma: no cover - numpy ships with the vision extra
+        return image

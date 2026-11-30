@@ -36,9 +36,28 @@ def run_self_test(resource_root: Path | None) -> int:
         "pose_runtime": False,
     }
     try:
+        import numpy as np
         from ultralytics import YOLO
 
-        YOLO(config.pose_model)
+        from inference.engine import GestureEngine
+        from inference.yolo_pose import YoloPoseDetector
+
+        # Exercise the exact production path (both inference passes, merging,
+        # assessment and the gesture engine) so a broken bundle fails the build
+        # instead of failing silently on a customer computer.
+        detector = YoloPoseDetector(
+            model_name=config.pose_model,
+            device=config.pose_device,
+            image_size=config.pose_image_size,
+            person_confidence=config.pose_person_confidence,
+            keypoint_confidence=config.pose_keypoint_confidence,
+            far_zoom=True,
+        )
+        model = YOLO(config.pose_model)
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        people = detector.detect(model, frame)
+        pose_frame = detector._builder.build(people, frame, frame, 0.0)
+        GestureEngine().update(pose_frame.persons, 0.0)
         checks["pose_runtime"] = True
     except Exception as error:  # pragma: no cover - reported by packaged smoke
         checks["error"] = str(error)

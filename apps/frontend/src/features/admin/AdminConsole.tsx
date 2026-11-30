@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Avatar, Banner, Button, EmptyState, Icon, Skeleton, ThemeToggle, useTheme } from '@courtvision/design-system';
 import { Brand, BrandMark } from '../../components/Brand';
-import { getAdminOverview } from '../../lib/api';
-import type { AdminCustomer, AdminOverview, OwnerSession } from '../../lib/api';
+import { getAdminOverview, setAdminCameraDetectorPreset } from '../../lib/api';
+import type { AdminCustomer, AdminOverview, DetectorPreset, OwnerSession } from '../../lib/api';
+import { DETECTOR_PRESET_LABELS } from '../courts/DetectorSensitivity';
 import { CreateCustomerDialog } from './CreateCustomerDialog';
 import { CustomerAccessActions } from './CustomerAccessActions';
 
@@ -165,6 +166,24 @@ function CustomerPage({ customer, token, onChanged, onDeleted }: { customer: Adm
                 <span className="admin-courts__name"><b>{court.name}</b><small>{court.sport_code === 'football' ? 'Fútbol' : 'Pádel'} · {court.status === 'maintenance' ? 'Mantenimiento' : court.status === 'inactive' ? 'Inactiva' : 'Activa'}</small></span>
                 <span className={`admin-camera-state ${court.camera?.status === 'online' ? 'is-online' : 'is-offline'}`}><i />{court.camera ? (court.camera.status === 'online' ? 'Cámara online' : 'Cámara offline') : 'Sin cámara'}</span>
                 <span className={`admin-recording-state ${court.recording ? 'is-live' : ''}`}><Icon name={court.recording ? 'record' : 'stop'} size={12} />{court.recording ? 'Grabando' : 'En espera'}</span>
+                {court.camera ? (
+                  <label className="admin-courts__detector">
+                    <span className="u-visually-hidden">Sensibilidad del detector de {court.name}</span>
+                    <select
+                      value={court.camera.detector_preset ?? 'balanced'}
+                      onChange={(event) => {
+                        void setAdminCameraDetectorPreset(token, customer.id, court.camera!.id, event.target.value as DetectorPreset)
+                          .then(onChanged)
+                          .catch(() => onChanged());
+                      }}
+                    >
+                      {(Object.keys(DETECTOR_PRESET_LABELS) as DetectorPreset[]).map((key) => (
+                        <option key={key} value={key}>{DETECTOR_PRESET_LABELS[key].label}</option>
+                      ))}
+                    </select>
+                    <small>{court.camera.status === 'online' ? `${(court.camera.detector_fps ?? 0).toFixed(1)} FPS` : '—'}</small>
+                  </label>
+                ) : <span />}
                 <small className="admin-courts__seen">{relativeTime(court.camera?.last_seen_at ?? null)}</small>
               </li>
             ))}

@@ -81,6 +81,11 @@ def serve_local_agent(runtime: MultiCameraSupervisor, host: str = "127.0.0.1", p
                         "minimum_wrist_lift_ratio": selected_runtime.config.gesture_min_wrist_lift_ratio,
                         "minimum_local_motion": selected_runtime.config.gesture_min_local_motion,
                         "max_gap_seconds": selected_runtime.config.gesture_max_gap_seconds,
+                        "merge_window_seconds": selected_runtime.config.gesture_merge_window_seconds,
+                        "near_image_size": selected_runtime.config.pose_near_image_size,
+                        "far_zoom": selected_runtime.config.pose_far_zoom,
+                        "far_zone": selected_runtime.config.pose_far_zone,
+                        "max_arm_asymmetry_ratio": selected_runtime.config.pose_max_arm_asymmetry_ratio,
                     },
                 })
                 return

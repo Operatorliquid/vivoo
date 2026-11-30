@@ -55,6 +55,8 @@ export type AdminCourt = {
     name: string;
     status: 'online' | 'offline';
     detector_status: string;
+    detector_fps?: number;
+    detector_preset?: DetectorPreset;
     last_seen_at: string | null;
   };
 };
@@ -192,7 +194,8 @@ export type OwnerField = {
   active_session_id: string | null;
   recording: OwnerRecordingState;
 };
-export type OwnerCamera = { id: string; field_id: string; name: string; serial_number: string; host: string; rtsp_port: number; username: string; password_configured: boolean; agent_linked: boolean; agent_last_seen_at?: string | null; stream_path: string; stream_url: string; status: 'live' | 'ready' | 'offline'; last_seen: string; detector_status: string; detector_fps: number; detector_last_frame_at: string | null };
+export type OwnerCamera = { id: string; field_id: string; name: string; serial_number: string; host: string; rtsp_port: number; username: string; password_configured: boolean; agent_linked: boolean; agent_last_seen_at?: string | null; stream_path: string; stream_url: string; status: 'live' | 'ready' | 'offline'; last_seen: string; detector_status: string; detector_fps: number; detector_last_frame_at: string | null; detector_preset?: DetectorPreset };
+export type DetectorPreset = 'balanced' | 'strict' | 'sensitive';
 export type OwnerProfile = OwnerUser & { phone: string; timezone: string };
 export type WhatsAppConnection = {
   status: 'unavailable' | 'disconnected' | 'connecting' | 'connected';
@@ -346,6 +349,13 @@ export function deleteAdminCustomer(token: string, customerId: string, confirmEm
   });
 }
 
+export function setAdminCameraDetectorPreset(token: string, customerId: string, cameraId: string, preset: DetectorPreset) {
+  return request<{ id: string; detector_preset: DetectorPreset }>(
+    `/admin/customers/${encodeURIComponent(customerId)}/cameras/${encodeURIComponent(cameraId)}/detector`,
+    { method: 'PATCH', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ preset }) },
+  );
+}
+
 export function getOwnerDashboard(token: string) {
   return request<OwnerDashboard>('/owner/dashboard', { headers: { Authorization: `Bearer ${token}` } });
 }
@@ -430,7 +440,7 @@ export function createOwnerCamera(token: string, payload: { field_id: string; na
   return request<CreatedCamera>('/owner/cameras', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(payload) });
 }
 
-export function updateOwnerCamera(token: string, cameraId: string, payload: Partial<Pick<OwnerCamera, 'name' | 'serial_number' | 'host' | 'rtsp_port' | 'username' | 'stream_path' | 'stream_url' | 'status'>> & { password?: string }) {
+export function updateOwnerCamera(token: string, cameraId: string, payload: Partial<Pick<OwnerCamera, 'name' | 'serial_number' | 'host' | 'rtsp_port' | 'username' | 'stream_path' | 'stream_url' | 'status' | 'detector_preset'>> & { password?: string }) {
   return request<OwnerCamera>(`/owner/cameras/${cameraId}`, { method: 'PATCH', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(payload) });
 }
 
@@ -532,16 +542,7 @@ export function getLocalDetectorConfig(cameraId: string) {
   });
 }
 
-export type LocalDetectorPatch = Partial<{
-  pose_roi: [number, number, number, number];
-  pose_image_size: number;
-  pose_person_confidence: number;
-  pose_keypoint_confidence: number;
-  pose_min_person_height_ratio: number;
-  pose_min_wrist_spread_ratio: number;
-  gesture_min_local_motion: number;
-  gesture_min_wrist_lift_ratio: number;
-}>;
+export type LocalDetectorPatch = { pose_roi: [number, number, number, number] };
 
 export function updateLocalDetectorConfig(cameraId: string, payload: LocalDetectorPatch) {
   return fetch(localAgentConfigUrl(cameraId), {

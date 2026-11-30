@@ -23,7 +23,7 @@ export type CameraPayload = {
   field_id: string; name: string; serial_number?: string; host?: string; rtsp_port?: number;
   username?: string; password?: string; stream_path?: string; stream_url?: string;
 };
-export type CameraPatch = Partial<Pick<OwnerCamera, 'name' | 'serial_number' | 'host' | 'rtsp_port' | 'username' | 'stream_path' | 'stream_url' | 'status'>> & { password?: string };
+export type CameraPatch = Partial<Pick<OwnerCamera, 'name' | 'serial_number' | 'host' | 'rtsp_port' | 'username' | 'stream_path' | 'stream_url' | 'status' | 'detector_preset'>> & { password?: string };
 export type FieldPatch = Partial<Pick<OwnerField, 'name' | 'status' | 'detection_mode'>>;
 
 const message = (error: unknown, fallback: string) => (error instanceof Error ? error.message : fallback);

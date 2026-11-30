@@ -15,6 +15,12 @@ from config import settings
 from db.configuration import ConfigurationPersistence, FileConfigurationPersistence
 from domain.schemas import CaptureEventRequest, PresignUploadRequest, StartSessionRequest
 from fastapi import HTTPException
+from services.detector_presets import (
+    detector_settings,
+    normalize_preset,
+    validate_far_zone,
+    validate_overrides,
+)
 from services.evolution_service import owner_instance_name
 
 DEMO_FIELD_ID = UUID("3b4b1c7d-4e0d-4a65-8f71-9c0c9c0e0202")
@@ -536,6 +542,9 @@ class LocalStore:
         view.setdefault("detector_status", "idle")
         view.setdefault("detector_fps", 0.0)
         view.setdefault("detector_last_frame_at", None)
+        view["detector_preset"] = normalize_preset(camera.get("detector_preset"))
+        view["detector_far_zone"] = camera.get("detector_far_zone") or None
+        view["detector_overrides"] = dict(camera.get("detector_overrides") or {})
         heartbeat_at = cls._camera_heartbeat_at(camera)
         heartbeat_age = datetime.now(timezone.utc) - heartbeat_at if heartbeat_at else None
         if view.get("status") == "live" and heartbeat_age is not None and heartbeat_age > AGENT_HEARTBEAT_TIMEOUT:
@@ -742,6 +751,7 @@ class LocalStore:
             "detection_mode": field.get("detection_mode", "arms_up"),
             "recording_enabled": True,
             "active_session_id": active.id if active else None,
+            "detector": detector_settings(camera),
         }
 
     def assert_agent_session(self, camera_id: str, session_id: UUID) -> None:
@@ -797,6 +807,27 @@ class LocalStore:
                 camera[key] = value
         if camera.get("host") and camera.get("stream_path"):
             camera["stream_url"] = f"rtsp://{camera['host']}:{camera.get('rtsp_port', 554)}{camera['stream_path']}"
+        self._persist_configuration()
+        return self._camera_view(camera)
+
+    def update_camera_detector(self, owner_id: str, camera_id: str, changes: dict[str, object]) -> dict[str, object]:
+        """Platform-level tuning: preset, far zone and per-setting overrides."""
+        if owner_id != self.profile["id"]:
+            raise HTTPException(status_code=404, detail="Cámara no encontrada")
+        camera = next((item for item in self.cameras if item["id"] == camera_id), None)
+        if camera is None:
+            raise HTTPException(status_code=404, detail="Cámara no encontrada")
+        try:
+            if "preset" in changes:
+                if str(changes["preset"]) != normalize_preset(changes["preset"]):
+                    raise ValueError("Sensibilidad desconocida")
+                camera["detector_preset"] = str(changes["preset"])
+            if "far_zone" in changes:
+                camera["detector_far_zone"] = validate_far_zone(changes["far_zone"])
+            if "overrides" in changes:
+                camera["detector_overrides"] = validate_overrides(changes["overrides"])
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
         self._persist_configuration()
         return self._camera_view(camera)
 
@@ -1759,6 +1790,7 @@ class StoreRegistry:
         "owner_clubs", "update_owner_club", "owner_fields", "create_owner_field", "update_owner_field",
         "delete_owner_field", "update_owner_button", "owner_cameras", "set_camera_agent_token",
         "revoke_camera_agent_token", "create_owner_camera", "update_owner_camera", "delete_owner_camera",
+        "update_camera_detector",
         "start_owner_recording", "stop_owner_recording", "owner_profile", "update_owner_profile",
         "owner_notifications", "owner_activity", "mark_notification_read", "mark_all_notifications_read",
         "delete_all_notifications", "owner_dashboard", "owner_highlights", "resolve_owner_highlight_media",

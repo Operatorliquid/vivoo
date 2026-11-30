@@ -1,0 +1,128 @@
+"""Gesture-detector settings managed from the cloud.
+
+The capture agent applies the ``detector`` block of its camera configuration,
+so sensitivity can be changed from the dashboard or by the platform team
+without visiting the club. Values were measured on recorded matches with
+``apps/capture-agent/tools/evaluate_gestures.py``.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+DEFAULT_PRESET = "balanced"
+
+_BALANCED: dict[str, Any] = {
+    "pose_image_size": 960,
+    "pose_near_image_size": 0,
+    "pose_person_confidence": 0.25,
+    "pose_keypoint_confidence": 0.25,
+    "pose_shoulder_confidence_factor": 0.5,
+    "pose_far_zoom": True,
+    "pose_min_person_height_ratio": 0.03,
+    "pose_min_wrist_spread_ratio": 0.30,
+    "pose_max_arm_asymmetry_ratio": 0.45,
+    "gesture_hold_seconds": 1.0,
+    "gesture_release_seconds": 0.75,
+    "gesture_min_wrist_lift_ratio": 0.10,
+    "gesture_min_local_motion": 0.03,
+    "gesture_max_gap_seconds": 0.9,
+    "gesture_merge_window_seconds": 5.0,
+}
+
+DETECTOR_PRESETS: dict[str, dict[str, Any]] = {
+    # Recommended: the values validated on real matches.
+    "balanced": _BALANCED,
+    # Fewer accidental highlights: a longer, wider and more symmetric gesture.
+    "strict": {
+        **_BALANCED,
+        "pose_person_confidence": 0.30,
+        "pose_keypoint_confidence": 0.30,
+        "pose_min_wrist_spread_ratio": 0.45,
+        "pose_max_arm_asymmetry_ratio": 0.35,
+        "gesture_hold_seconds": 1.4,
+    },
+    # Never miss a gesture: shorter hold and lower confidence.
+    "sensitive": {
+        **_BALANCED,
+        "pose_person_confidence": 0.20,
+        "pose_keypoint_confidence": 0.20,
+        "pose_min_wrist_spread_ratio": 0.20,
+        "pose_max_arm_asymmetry_ratio": 0.55,
+        "gesture_hold_seconds": 0.8,
+    },
+}
+
+# Settings the platform team may override per camera: (minimum, maximum).
+OVERRIDE_RANGES: dict[str, tuple[float, float]] = {
+    "pose_image_size": (320, 1600),
+    "pose_near_image_size": (0, 1600),
+    "pose_person_confidence": (0.05, 0.9),
+    "pose_keypoint_confidence": (0.05, 0.9),
+    "pose_shoulder_confidence_factor": (0.0, 1.0),
+    "pose_min_person_height_ratio": (0.0, 0.5),
+    "pose_min_wrist_spread_ratio": (0.0, 2.0),
+    "pose_max_arm_asymmetry_ratio": (0.0, 2.0),
+    "gesture_hold_seconds": (0.4, 5.0),
+    "gesture_release_seconds": (0.2, 5.0),
+    "gesture_min_wrist_lift_ratio": (0.0, 1.0),
+    "gesture_min_local_motion": (0.0, 1.0),
+    "gesture_max_gap_seconds": (0.2, 3.0),
+    "gesture_merge_window_seconds": (0.0, 60.0),
+}
+INTEGER_SETTINGS = {"pose_image_size", "pose_near_image_size"}
+
+
+def normalize_preset(value: object) -> str:
+    return str(value) if str(value) in DETECTOR_PRESETS else DEFAULT_PRESET
+
+
+def validate_overrides(overrides: object) -> dict[str, Any]:
+    """Return only well-formed overrides; raise ValueError on a bad value."""
+    if overrides in (None, ""):
+        return {}
+    if not isinstance(overrides, dict):
+        raise ValueError("Los ajustes del detector deben ser un objeto")
+    clean: dict[str, Any] = {}
+    for key, value in overrides.items():
+        if key == "pose_far_zoom":
+            if not isinstance(value, bool):
+                raise ValueError("pose_far_zoom debe ser verdadero o falso")
+            clean[key] = value
+            continue
+        if key not in OVERRIDE_RANGES:
+            raise ValueError(f"Ajuste de detector desconocido: {key}")
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{key} debe ser un número")
+        minimum, maximum = OVERRIDE_RANGES[key]
+        if not minimum <= float(value) <= maximum:
+            raise ValueError(f"{key} debe estar entre {minimum} y {maximum}")
+        clean[key] = int(value) if key in INTEGER_SETTINGS else float(value)
+    return clean
+
+
+def validate_far_zone(zone: object) -> list[float] | None:
+    if zone in (None, "", []):
+        return None
+    if not isinstance(zone, (list, tuple)) or len(zone) != 4:
+        raise ValueError("La zona lejana debe tener cuatro coordenadas")
+    if any(isinstance(item, bool) or not isinstance(item, (int, float)) for item in zone):
+        raise ValueError("La zona lejana debe tener cuatro números")
+    left, top, right, bottom = (float(item) for item in zone)
+    if not (0.0 <= left < right <= 1.0 and 0.0 <= top < bottom <= 1.0):
+        raise ValueError("La zona lejana debe estar dentro de la imagen")
+    if right - left < 0.1 or bottom - top < 0.1:
+        raise ValueError("La zona lejana es demasiado pequeña")
+    return [left, top, right, bottom]
+
+
+def detector_settings(camera: dict[str, Any]) -> dict[str, Any]:
+    """Resolve the settings one camera's agent must apply."""
+    settings = dict(DETECTOR_PRESETS[normalize_preset(camera.get("detector_preset"))])
+    try:
+        settings.update(validate_overrides(camera.get("detector_overrides")))
+        settings["pose_far_zone"] = validate_far_zone(camera.get("detector_far_zone"))
+    except ValueError:
+        settings["pose_far_zone"] = None
+    return settings

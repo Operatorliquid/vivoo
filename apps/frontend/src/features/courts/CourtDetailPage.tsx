@@ -218,8 +218,8 @@ export function CourtDetailPage({
                   </Button>
                 </div>
               ) : null}
-              {camera && desktopAvailable && field.detection_mode === 'arms_up' ? (
-                <DetectorSensitivity camera={camera} onNotice={data.announce} />
+              {camera && field.detection_mode === 'arms_up' ? (
+                <DetectorSensitivity camera={camera} local={desktopAvailable} onSave={data.actions.saveCamera} />
               ) : null}
               <div className="capture-identity" role="group" aria-labelledby="cd-identity">
                 <div className="capture-identity__head">

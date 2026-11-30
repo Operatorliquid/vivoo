@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -182,3 +182,4 @@ class AgentCameraConfig(BaseModel):
     detection_mode: Literal["arms_up", "manual"]
     recording_enabled: bool
     active_session_id: UUID | None = None
+    detector: dict[str, Any] = Field(default_factory=dict)

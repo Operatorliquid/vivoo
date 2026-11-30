@@ -11,6 +11,27 @@ from config import settings
 from security.secret_cipher import SecretCipher
 
 
+def encode_detector_settings(camera: dict[str, Any]) -> str:
+    payload = {
+        key: camera[key]
+        for key in ("detector_preset", "detector_far_zone", "detector_overrides")
+        if camera.get(key)
+    }
+    return json.dumps(payload) if payload else ""
+
+
+def decode_detector_settings(value: object) -> dict[str, Any]:
+    try:
+        payload = json.loads(str(value)) if value else {}
+    except json.JSONDecodeError:
+        payload = {}
+    return {
+        key: payload[key]
+        for key in ("detector_preset", "detector_far_zone", "detector_overrides")
+        if isinstance(payload, dict) and payload.get(key)
+    }
+
+
 class FileConfigurationPersistence:
     """Small durable local adapter used only when developing without PostgreSQL."""
 
@@ -222,6 +243,10 @@ class ConfigurationPersistence:
             ADD COLUMN IF NOT EXISTS agent_accepted_at text
             """,
             """
+            ALTER TABLE courtvision_cameras
+            ADD COLUMN IF NOT EXISTS detector_settings text NOT NULL DEFAULT ''
+            """,
+            """
             CREATE TABLE IF NOT EXISTS courtvision_buttons (
                 owner_id text NOT NULL,
                 field_id text NOT NULL,
@@ -281,7 +306,8 @@ class ConfigurationPersistence:
                 """
                 SELECT id, field_id, name, serial_number, stream_url, host, rtsp_port, username,
                        password, stream_path, status, last_seen, detector_status, detector_fps,
-                       detector_last_frame_at, agent_token_hash, agent_last_seen_at, agent_accepted_at
+                       detector_last_frame_at, agent_token_hash, agent_last_seen_at, agent_accepted_at,
+                       detector_settings
                 FROM courtvision_cameras WHERE owner_id = %s ORDER BY id
                 """,
                 (owner_id,),
@@ -349,6 +375,7 @@ class ConfigurationPersistence:
                     "agent_token_hash": row[15],
                     "agent_last_seen_at": row[16],
                     "agent_accepted_at": row[17],
+                    **decode_detector_settings(row[18]),
                 }
                 for row in cameras
             ],
@@ -436,10 +463,11 @@ class ConfigurationPersistence:
                     INSERT INTO courtvision_cameras
                     (owner_id, id, field_id, name, serial_number, stream_url, host, rtsp_port,
                      username, password, stream_path, status, last_seen, detector_status, detector_fps,
-                     detector_last_frame_at, agent_token_hash, agent_last_seen_at, agent_accepted_at)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                     detector_last_frame_at, agent_token_hash, agent_last_seen_at, agent_accepted_at,
+                     detector_settings)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
-                    (owner_id, item["id"], item["field_id"], item["name"], item.get("serial_number", ""), item.get("stream_url", ""), item.get("host", ""), item.get("rtsp_port", 554), item.get("username", ""), self.cipher.encrypt(str(item.get("password", ""))), item.get("stream_path", ""), item["status"], item["last_seen"], item.get("detector_status", "idle"), item.get("detector_fps", 0.0), item.get("detector_last_frame_at"), item.get("agent_token_hash", ""), item.get("agent_last_seen_at"), item.get("agent_accepted_at")),
+                    (owner_id, item["id"], item["field_id"], item["name"], item.get("serial_number", ""), item.get("stream_url", ""), item.get("host", ""), item.get("rtsp_port", 554), item.get("username", ""), self.cipher.encrypt(str(item.get("password", ""))), item.get("stream_path", ""), item["status"], item["last_seen"], item.get("detector_status", "idle"), item.get("detector_fps", 0.0), item.get("detector_last_frame_at"), item.get("agent_token_hash", ""), item.get("agent_last_seen_at"), item.get("agent_accepted_at"), encode_detector_settings(item)),
                 )
 
             for field_id, item in buttons.items():

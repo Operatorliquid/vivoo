@@ -244,7 +244,7 @@
 .admin-courts li {
   min-height: 70px;
   display: grid;
-  grid-template-columns: 38px minmax(160px, 1.2fr) minmax(130px, .8fr) minmax(110px, .7fr) 110px;
+  grid-template-columns: 38px minmax(150px, 1.2fr) minmax(120px, .7fr) minmax(100px, .6fr) minmax(230px, 1fr) 96px;
   align-items: center;
   gap: var(--space-4);
   padding: var(--space-3) var(--space-5);
@@ -279,7 +279,7 @@
   .admin-directory-head__actions { align-items: stretch; flex-direction: column !important; }
   .admin-search { width: auto; }
   .admin-courts li { grid-template-columns: 36px minmax(0, 1fr); gap: var(--space-3); }
-  .admin-camera-state, .admin-recording-state, .admin-courts__seen { grid-column: 2; }
+  .admin-camera-state, .admin-recording-state, .admin-courts__detector, .admin-courts__seen { grid-column: 2; }
 }
 
 @media (max-width: 540px) {
@@ -290,3 +290,7 @@
   .admin-block > header { align-items: flex-start; flex-direction: column; }
   .admin-create-form__grid { grid-template-columns: 1fr; }
 }
+
+.admin-courts__detector { display: flex; align-items: center; gap: var(--space-2); }
+.admin-courts__detector select { min-height: 32px; padding: 0 var(--space-2); border: 1px solid var(--line-soft); border-radius: var(--radius-sm); background: var(--surface); color: var(--text-primary); font: inherit; font-size: var(--text-xs); }
+.admin-courts__detector small { min-width: 54px; color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }

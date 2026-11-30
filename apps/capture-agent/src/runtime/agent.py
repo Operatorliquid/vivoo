@@ -9,12 +9,15 @@ from uuid import UUID
 from camera.recorder import LocalRecorder
 from camera.rtsp import RtspProbe
 from client.api_client import AgentApiClient, AgentApiError
-from config import AgentConfig, normalize_roi, save_config
+from config import DETECTOR_SETTINGS, AgentConfig, apply_detector_settings, normalize_roi, save_config
 from inference.events import NormalizedCaptureEvent, gesture_event, manual_event
 from inference.monitor import GestureMonitor
 from inference.yolo_pose import YoloPoseDetector
 from local.outbox import EventOutbox
 from local.state import StateStore
+
+
+AGENT_VERSION = "0.9.7"
 
 
 class LocalAgentRuntime:
@@ -47,6 +50,11 @@ class LocalAgentRuntime:
                 roi=tuple(roi),
                 min_person_height_ratio=self.config.pose_min_person_height_ratio,
                 min_wrist_spread_ratio=self.config.pose_min_wrist_spread_ratio,
+                far_zoom=self.config.pose_far_zoom,
+                far_zone=tuple(self.config.pose_far_zone) if self.config.pose_far_zone else None,
+                near_image_size=self.config.pose_near_image_size,
+                shoulder_confidence_factor=self.config.pose_shoulder_confidence_factor,
+                max_arm_asymmetry_ratio=self.config.pose_max_arm_asymmetry_ratio,
             ),
             on_gesture=self._handle_gesture,
             on_status=self._gesture_status,
@@ -57,11 +65,12 @@ class LocalAgentRuntime:
             minimum_wrist_lift_ratio=self.config.gesture_min_wrist_lift_ratio,
             minimum_local_motion=self.config.gesture_min_local_motion,
             max_positive_gap_seconds=self.config.gesture_max_gap_seconds,
+            merge_window_seconds=self.config.gesture_merge_window_seconds,
         )
 
     def safe_status(self) -> dict[str, object]:
         return {
-            "agent": {"camera_id": self.config.camera.camera_id, "version": "0.9.0", "relay_active": bool(self.config.relay_rtsp_url)},
+            "agent": {"camera_id": self.config.camera.camera_id, "version": AGENT_VERSION, "relay_active": bool(self.config.relay_rtsp_url)},
             "camera": {
                 "field_id": self.config.camera.field_id,
                 "field_name": self.config.camera.field_name,
@@ -91,8 +100,13 @@ class LocalAgentRuntime:
                 setattr(camera, key, payload[key])
                 config_changed = True
         self.state.update(active_session_id=next_session_id)
-        if config_changed:
+        # Detector settings are managed from the cloud so they can be tuned
+        # without visiting the club. Older servers do not send them.
+        detector_changed = apply_detector_settings(self.config, payload.get("detector"))
+        if config_changed or detector_changed:
             save_config(self.config_path, self.config)
+        if detector_changed:
+            self._restart_gesture_monitor()
         self.sync_recording()
 
     def check_camera(self) -> dict[str, object]:
@@ -448,13 +462,8 @@ class LocalAgentRuntime:
             isinstance(camera_changes, dict) and "camera_id" in camera_changes
         )
         detector_keys = {
-            "pose_model", "pose_device", "pose_image_size", "pose_person_confidence",
-            "pose_keypoint_confidence", "pose_rotation_degrees", "pose_roi",
-            "pose_min_person_height_ratio", "pose_min_wrist_spread_ratio",
-            "gesture_hold_seconds",
-            "gesture_cooldown_seconds", "gesture_release_seconds",
-            "gesture_min_wrist_lift_ratio", "gesture_max_gap_seconds",
-            "gesture_min_local_motion",
+            "pose_model", "pose_device", "pose_rotation_degrees", "pose_roi", "pose_far_zone",
+            "gesture_cooldown_seconds", *DETECTOR_SETTINGS,
         }
         detector_changed = bool(detector_keys.intersection(changes))
         if "pose_roi" in changes:
@@ -472,10 +481,13 @@ class LocalAgentRuntime:
             self.sync_cloud_config()
             self.check_camera()
         if detector_changed:
-            self.gesture_monitor.stop()
-            self.gesture_monitor = self._build_gesture_monitor()
-            self._sync_gesture_monitor()
+            self._restart_gesture_monitor()
         return self.safe_status()
+
+    def _restart_gesture_monitor(self) -> None:
+        self.gesture_monitor.stop()
+        self.gesture_monitor = self._build_gesture_monitor()
+        self._sync_gesture_monitor()
 
     def run_background(self) -> None:
         self.sync_cloud_config()

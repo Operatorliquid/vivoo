@@ -8,6 +8,8 @@ import os
 from typing import Any
 
 from auth.account_service import MemoryAccountRepository, account_service
+from db.configuration import decode_detector_settings
+from services.detector_presets import normalize_preset
 from services.store import AGENT_HEARTBEAT_TIMEOUT, MAX_SESSION_DURATION, store
 
 
@@ -84,6 +86,8 @@ def _customer_view(
                 "name": str(camera.get("name") or "Cámara"),
                 "status": "online" if camera_online else "offline",
                 "detector_status": str(camera.get("detector_status") or "idle"),
+                "detector_fps": float(camera.get("detector_fps") or 0.0),
+                "detector_preset": normalize_preset(camera.get("detector_preset")),
                 "last_seen_at": camera.get("agent_last_seen_at"),
             },
         })
@@ -187,7 +191,8 @@ class AdminStore:
                    FROM courtvision_fields ORDER BY name"""
             ).fetchall()
             camera_rows = connection.execute(
-                """SELECT owner_id,id,field_id,name,status,detector_status,agent_last_seen_at
+                """SELECT owner_id,id,field_id,name,status,detector_status,agent_last_seen_at,
+                          detector_fps,detector_settings
                    FROM courtvision_cameras ORDER BY name"""
             ).fetchall()
             runtime_rows = connection.execute(
@@ -209,6 +214,7 @@ class AdminStore:
             cameras.setdefault(row[0], []).append({
                 "id": row[1], "field_id": row[2], "name": row[3], "status": row[4],
                 "detector_status": row[5], "agent_last_seen_at": row[6],
+                "detector_fps": row[7], **decode_detector_settings(row[8]),
             })
         runtimes = {
             row[0]: row[1] if isinstance(row[1], dict) else json.loads(row[1])

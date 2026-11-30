@@ -17,8 +17,9 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from inference.arms_up import ArmsUpGate, GestureRearmLatch, WristLiftTracker, assess_arms_up  # noqa: E402
-from inference.tracking import CentroidTracker  # noqa: E402
+from inference.arms_up import assess_arms_up  # noqa: E402
+from inference.engine import GestureEngine  # noqa: E402
+from inference.yolo_pose import PosePerson  # noqa: E402
 
 
 def coco_keypoints(values: list[float]) -> list[list[float]]:
@@ -41,11 +42,15 @@ def evaluate_file(path: Path, args: argparse.Namespace) -> dict[str, object]:
             continue
 
     sample_every = max(1, round(args.source_fps / args.sample_fps))
-    tracker = CentroidTracker()
-    wrist_lifts = WristLiftTracker(args.minimum_wrist_lift_ratio, 0.0)
-    latch = GestureRearmLatch(0.0, args.release_seconds)
-    gates: dict[int, ArmsUpGate] = {}
-    last_seen: dict[int, float] = {}
+    engine = GestureEngine(
+        hold_seconds=args.hold_seconds,
+        release_seconds=args.release_seconds,
+        minimum_wrist_lift_ratio=args.minimum_wrist_lift_ratio,
+        # Pixel patches are unavailable in annotation-only datasets: the motion
+        # check always passes, which makes the result a conservative upper bound.
+        minimum_local_motion=0.0,
+        max_positive_gap_seconds=args.max_gap_seconds,
+    )
     triggers: list[float] = []
     sampled_frames = 0
     assessed_poses = 0
@@ -71,46 +76,21 @@ def evaluate_file(path: Path, args: argparse.Namespace) -> dict[str, object]:
         assessed_poses += len(assessments)
         geometry_positive_frames += int(any(item.raised for item in assessments))
 
-        centered = [(index, item.center) for index, item in enumerate(assessments) if item.center is not None]
-        track_ids = tracker.update([center for _, center in centered if center is not None])
-        assigned = {index: track_id for (index, _), track_id in zip(centered, track_ids)}
-        candidates: list[float] = []
-        any_qualified = False
-        for index, assessment in enumerate(assessments):
-            if index not in assigned:
-                continue
-            track_id = assigned[index]
-            last_seen[track_id] = observed_at
-            # Pixel patches are unavailable in annotation-only datasets. Passing
-            # this gate produces the conservative upper bound documented above.
-            qualified = wrist_lifts.update(
-                track_id,
-                assessment.raised,
-                assessment.left_wrist,
-                assessment.right_wrist,
-                assessment.body_height_ratio,
-                1.0,
-                observed_at,
+        persons = [
+            PosePerson(
+                raised=item.raised,
+                confidence=item.confidence,
+                inside_roi=item.inside_roi,
+                body_height_ratio=item.body_height_ratio,
+                left_wrist=item.left_wrist,
+                right_wrist=item.right_wrist,
+                local_motion_score=1.0,
+                center=item.center,
             )
-            any_qualified = any_qualified or qualified
-            confidence = gates.setdefault(
-                track_id,
-                ArmsUpGate(
-                    args.hold_seconds,
-                    0.0,
-                    max_positive_gap_seconds=args.max_gap_seconds,
-                ),
-            ).update(qualified, assessment.confidence, observed_at)
-            if confidence is not None:
-                candidates.append(confidence)
-
-        for track_id, seen_at in list(last_seen.items()):
-            if observed_at - seen_at <= 3.0:
-                continue
-            last_seen.pop(track_id, None)
-            gates.pop(track_id, None)
-            wrist_lifts.remove(track_id)
-        if latch.update(any_qualified, bool(candidates), observed_at):
+            for item in assessments
+            if item.center is not None
+        ]
+        if engine.update(persons, observed_at) is not None:
             triggers.append(round(observed_at, 3))
 
     duration = len(images) / args.source_fps

@@ -1,91 +1,61 @@
 import { useEffect, useState } from 'react';
 import { SelectField } from '@courtvision/design-system';
-import { getLocalDetectorConfig, localAgentStatusUrl, updateLocalDetectorConfig } from '../../lib/api';
-import type { LocalDetectorConfig, LocalDetectorPatch, OwnerCamera } from '../../lib/api';
+import { localAgentStatusUrl } from '../../lib/api';
+import type { DetectorPreset, OwnerCamera } from '../../lib/api';
+import type { CameraPatch } from '../../app/useOwnerConsole';
 
 /**
- * Sensibilidad del detector de gestos y diagnóstico en vivo. Los valores viven
- * en el agente local de la PC del club: el panel sólo los aplica por loopback,
- * igual que la calibración de zona.
+ * Sensibilidad del detector de gestos y diagnóstico en vivo.
+ *
+ * La sensibilidad se guarda en la nube: la app de la cancha la aplica sola en
+ * segundos, así puede ajustarse desde cualquier lugar. El diagnóstico se lee
+ * del agente local y sólo aparece en la PC de la cancha.
  */
-type Preset = 'normal' | 'high' | 'max';
-
-export const DETECTOR_PRESETS: Record<Preset, { label: string; hint: string; values: Required<Omit<LocalDetectorPatch, 'pose_roi'>> }> = {
-  normal: {
-    label: 'Normal',
-    hint: 'Pocos falsos positivos. Exige una V amplia y cerca de la cámara.',
-    values: {
-      pose_image_size: 960,
-      pose_person_confidence: 0.30,
-      pose_keypoint_confidence: 0.35,
-      pose_min_person_height_ratio: 0.06,
-      pose_min_wrist_spread_ratio: 0.45,
-      gesture_min_local_motion: 0.10,
-      gesture_min_wrist_lift_ratio: 0.15,
-    },
+export const DETECTOR_PRESET_LABELS: Record<DetectorPreset, { label: string; hint: string }> = {
+  balanced: {
+    label: 'Equilibrada (recomendada)',
+    hint: 'Brazos arriba durante 1 segundo, en toda la cancha. Ignora remates y saques.',
   },
-  high: {
-    label: 'Alta',
-    hint: 'Acepta una V más cerrada y personas más lejos. Puede marcar algún remate.',
-    values: {
-      pose_image_size: 960,
-      pose_person_confidence: 0.20,
-      pose_keypoint_confidence: 0.25,
-      pose_min_person_height_ratio: 0.03,
-      pose_min_wrist_spread_ratio: 0.30,
-      gesture_min_local_motion: 0.04,
-      gesture_min_wrist_lift_ratio: 0.10,
-    },
+  strict: {
+    label: 'Estricta',
+    hint: 'Menos highlights accidentales: pide una V más abierta y sostenida 1,4 segundos.',
   },
-  max: {
-    label: 'Máxima (cancha completa)',
-    hint: 'Analiza la imagen en mayor resolución para ver el fondo de la cancha. Usa más CPU.',
-    values: {
-      pose_image_size: 1280,
-      pose_person_confidence: 0.15,
-      pose_keypoint_confidence: 0.20,
-      pose_min_person_height_ratio: 0.02,
-      pose_min_wrist_spread_ratio: 0.25,
-      gesture_min_local_motion: 0.02,
-      gesture_min_wrist_lift_ratio: 0.08,
-    },
+  sensitive: {
+    label: 'Sensible',
+    hint: 'No se pierde ningún gesto: alcanza con 0,8 segundos. Puede marcar algún festejo de más.',
   },
 };
 
-function presetFor(config: LocalDetectorConfig): Preset | 'custom' {
-  const detector = config.detector;
-  const match = (Object.keys(DETECTOR_PRESETS) as Preset[]).find((key) => {
-    const values = DETECTOR_PRESETS[key].values;
-    return detector.image_size === values.pose_image_size
-      && Math.abs(detector.person_confidence - values.pose_person_confidence) < 0.001
-      && Math.abs(detector.min_wrist_spread_ratio - values.pose_min_wrist_spread_ratio) < 0.001;
-  });
-  return match ?? 'custom';
+// Versiones anteriores a 0.9.7 informan "0.9.0" y no leen la sensibilidad de la nube.
+const CLOUD_SETTINGS_VERSION = [0, 9, 7];
+
+function supportsCloudSettings(version: string | undefined) {
+  const parts = (version ?? '').split('.').map((part) => Number.parseInt(part, 10) || 0);
+  for (let index = 0; index < CLOUD_SETTINGS_VERSION.length; index += 1) {
+    if ((parts[index] ?? 0) !== CLOUD_SETTINGS_VERSION[index]) return (parts[index] ?? 0) > CLOUD_SETTINGS_VERSION[index];
+  }
+  return true;
 }
 
-type Live = { people: number; tracked: number; raised: boolean; fps: number; lastGestureAt: string | null; status: string };
+type Live = { people: number; raised: boolean; fps: number; lastGestureAt: string | null; version?: string };
 
 export function DetectorSensitivity({
   camera,
-  onNotice,
+  local,
+  onSave,
 }: {
   camera: OwnerCamera;
-  onNotice: (tone: 'success' | 'error', message: string) => void;
+  /** En la app de la cancha hay un agente local al que pedirle el diagnóstico en vivo. */
+  local: boolean;
+  onSave: (cameraId: string, payload: CameraPatch) => Promise<boolean>;
 }) {
-  const [preset, setPreset] = useState<Preset | 'custom' | null>(null);
   const [saving, setSaving] = useState(false);
   const [live, setLive] = useState<Live | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    getLocalDetectorConfig(camera.id)
-      .then((config) => { if (active) setPreset(presetFor(config)); })
-      .catch(() => { if (active) setPreset(null); });
-    return () => { active = false; };
-  }, [camera.id]);
+  const preset: DetectorPreset = camera.detector_preset ?? 'balanced';
 
   // Diagnóstico rápido mientras se prueba el gesto en la cancha.
   useEffect(() => {
+    if (!local) { setLive(null); return undefined; }
     let active = true;
     const refresh = () => {
       fetch(localAgentStatusUrl(camera.id))
@@ -95,11 +65,10 @@ export function DetectorSensitivity({
           const state = status?.state ?? {};
           setLive({
             people: state.gesture_people_count ?? 0,
-            tracked: state.gesture_tracked_people ?? 0,
             raised: Boolean(state.gesture_arms_raised),
             fps: state.gesture_inference_fps ?? 0,
             lastGestureAt: state.last_gesture_at ?? null,
-            status: state.gesture_detector_status ?? 'idle',
+            version: status?.agent?.version,
           });
         })
         .catch(() => { if (active) setLive(null); });
@@ -107,47 +76,38 @@ export function DetectorSensitivity({
     refresh();
     const interval = window.setInterval(refresh, 1000);
     return () => { active = false; window.clearInterval(interval); };
-  }, [camera.id]);
+  }, [camera.id, local]);
 
-  const apply = async (next: Preset) => {
-    const previous = preset;
-    setPreset(next);
+  const apply = async (next: DetectorPreset) => {
     setSaving(true);
-    try {
-      await updateLocalDetectorConfig(camera.id, DETECTOR_PRESETS[next].values);
-      onNotice('success', `Sensibilidad ${DETECTOR_PRESETS[next].label.toLowerCase()} aplicada en el equipo local.`);
-    } catch (reason) {
-      setPreset(previous);
-      onNotice('error', reason instanceof Error ? reason.message : 'No pudimos aplicar la sensibilidad.');
-    } finally {
-      setSaving(false);
-    }
+    try { await onSave(camera.id, { detector_preset: next }); } finally { setSaving(false); }
   };
 
   const lastGesture = live?.lastGestureAt
     ? new Intl.DateTimeFormat('es-AR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(new Date(live.lastGestureAt))
     : 'ninguno todavía';
+  const outdated = live !== null && !supportsCloudSettings(live.version);
 
   return (
     <div className="detector-sensitivity">
       <SelectField
         label="Sensibilidad del gesto"
-        value={preset ?? ''}
-        disabled={saving || preset === null}
-        onChange={(event) => void apply(event.target.value as Preset)}
-        hint={preset && preset !== 'custom' ? DETECTOR_PRESETS[preset].hint : preset === 'custom' ? 'Valores personalizados en el equipo local.' : 'Disponible en la PC de la cancha.'}
+        value={preset}
+        disabled={saving}
+        onChange={(event) => void apply(event.target.value as DetectorPreset)}
+        hint={outdated
+          ? 'Se aplicará cuando vivoo termine de actualizarse en esta PC (automático, sin partidos en curso).'
+          : DETECTOR_PRESET_LABELS[preset].hint}
       >
-        {preset === 'custom' ? <option value="custom" disabled>Personalizada</option> : null}
-        {preset === null ? <option value="" disabled>—</option> : null}
-        {(Object.keys(DETECTOR_PRESETS) as Preset[]).map((key) => (
-          <option key={key} value={key}>{DETECTOR_PRESETS[key].label}</option>
+        {(Object.keys(DETECTOR_PRESET_LABELS) as DetectorPreset[]).map((key) => (
+          <option key={key} value={key}>{DETECTOR_PRESET_LABELS[key].label}</option>
         ))}
       </SelectField>
       {live ? (
         <dl className="detector-live" aria-live="polite">
-          <div><dt>Personas</dt><dd>{live.tracked}/{live.people}</dd></div>
+          <div><dt>Personas</dt><dd>{live.people}</dd></div>
           <div className={live.raised ? 'is-on' : ''}><dt>Brazos arriba</dt><dd>{live.raised ? 'Sí' : 'No'}</dd></div>
-          <div className={live.fps > 0 && live.fps < 2.5 ? 'is-warn' : ''}><dt>Análisis</dt><dd>{live.fps.toFixed(1)} FPS</dd></div>
+          <div className={live.fps > 0 && live.fps < 2 ? 'is-warn' : ''}><dt>Análisis</dt><dd>{live.fps.toFixed(1)} FPS</dd></div>
           <div><dt>Último gesto</dt><dd>{lastGesture}</dd></div>
         </dl>
       ) : null}

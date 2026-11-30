@@ -14,8 +14,8 @@ intenta conectarse a una IP privada de la cancha.
 - conserva una cola local de eventos si internet se corta;
 - envía heartbeat y eventos a Vivoo cuando vuelve la conexión;
 - ofrece una vista local para el dashboard en `http://127.0.0.1:8781`.
-- detecta ambos brazos levantados con pose estimation durante una sesión activa;
-- mantiene seguimiento temporal separado por persona y descarta cuerpos fuera de la zona calibrada;
+- detecta ambos brazos levantados con pose estimation durante una sesión activa, en toda la cancha;
+- sigue cada gesto por su lugar en la cancha y descarta cuerpos fuera de la zona calibrada;
 - informa FPS, latencia, personas visibles y salud del detector al dashboard y al cloud.
 
 ## Instalación de prueba
@@ -46,6 +46,46 @@ El dashboard remoto busca este servicio en `127.0.0.1:8781`, por eso la vista de
 comprobación funciona cuando el dueño abre la plataforma desde la PC de la
 cancha. Desde otra ubicación se muestra el estado sincronizado, no el RTSP
 directo.
+
+## Cómo decide el detector
+
+1. **Dos pasadas por cuadro.** El modelo de pose analiza la imagen completa y,
+   aparte, la franja lejana de la cancha ampliada (`pose_far_zoom`). Un jugador
+   en el fondo ocupa muy pocos píxeles en la imagen completa; en la franja
+   ampliada se ve al doble de tamaño. Sin zona explícita (`pose_far_zone`) la
+   franja es el 40 % superior y el 64 % central de la zona calibrada.
+2. **Postura.** Ambas muñecas sobre los hombros, sobre los codos, separadas y a
+   una altura parecida. La simetría descarta remates, bandejas y saques, donde
+   un brazo apunta a la pelota y el otro queda armado a la altura del hombro.
+3. **Gesto por lugar, no por identidad.** Una postura sostenida es una "racha"
+   anclada donde está parado el jugador. Que dos jugadores se crucen o que el
+   modelo duplique una detección no reinicia el conteo, y los brazos de un
+   jugador nunca bloquean el gesto de otro.
+4. **Disparo.** La racha dura `gesture_hold_seconds`, empezó con movimiento real
+   en las muñecas y los brazos subieron desde abajo. Varios jugadores festejando
+   a la vez (`gesture_merge_window_seconds`) son un solo highlight.
+
+Con cámaras en vivo el lector descarta cuadros viejos: si la PC analiza más
+lento que la cámara, siempre recibe la imagen más nueva en lugar de acumular
+atraso. El motor funciona desde 2 FPS.
+
+Los umbrales se administran desde la nube (`detector` en la configuración de la
+cámara): el panel ofrece tres sensibilidades y el equipo de plataforma puede
+ajustar valores puntuales por cámara sin visitar el club.
+
+### Medición con un partido real
+
+Primer club (cámara 2K a ~4 m detrás de un fondo, 30 minutos, 18 gestos
+visibles, uno y dos jugadores):
+
+| Versión | Gestos detectados | Falsos |
+|---|---|---|
+| 0.9.6 "Normal" | 0 / 18 | 0 |
+| 0.9.6 "Alta" | 6 / 18 | 1 (remate) |
+| 0.9.7 "Equilibrada" | 16 / 18 | 0 |
+
+Los dos gestos restantes ocurrieron sobre la pared del fondo con los brazos
+fuera del encuadre: la cámara debe mostrar esa pared completa.
 
 ## Validación del detector
 

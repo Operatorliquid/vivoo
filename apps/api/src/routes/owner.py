@@ -74,6 +74,7 @@ class CameraUpdate(BaseModel):
     password: str | None = Field(default=None, max_length=240)
     stream_path: str | None = Field(default=None, max_length=240)
     status: Literal["live", "ready", "offline"] | None = None
+    detector_preset: Literal["balanced", "strict", "sensitive"] | None = None
 
 
 class ButtonUpdate(BaseModel):
