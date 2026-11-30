@@ -27,7 +27,13 @@ export function CameraDialog({
   const [touched, setTouched] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => { if (open) { setForm(initial(field, camera)); setTouched(false); } }, [open, field, camera]);
+  // El panel refresca canchas y cámaras cada pocos segundos y entrega objetos
+  // nuevos. El formulario se inicializa sólo al abrir el diálogo o al cambiar de
+  // cancha/cámara; si dependiera de la identidad de los objetos, cada refresco
+  // borraría lo que el operador está escribiendo.
+  useEffect(() => {
+    if (open) { setForm(initial(field, camera)); setTouched(false); }
+  }, [open, field.id, camera?.id]);
 
   const set = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) => setForm((current) => ({ ...current, [key]: value }));
   const valid = form.name.trim() && form.host.trim() && form.path.trim();
