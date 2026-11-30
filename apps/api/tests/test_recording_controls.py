@@ -188,3 +188,7 @@ def test_owner_start_requires_an_available_camera() -> None:
     response = client.post(f"/owner/fields/{created.json()['id']}/recording/start", headers=headers)
     assert response.status_code == 409
     assert "cámara" in response.json()["detail"].lower()
+
+
+def test_matches_close_automatically_after_ninety_minutes() -> None:
+    assert MAX_SESSION_DURATION == timedelta(minutes=90)

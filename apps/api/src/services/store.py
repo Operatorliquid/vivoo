@@ -32,7 +32,7 @@ CAMERA_IDS = {
     "camera-02": UUID("c7e4d36b-3b9a-4d14-9d03-4aa4dbbd0204"),
     "camera-03": UUID("c7e4d36b-3b9a-4d14-9d03-4aa4dbbd0205"),
 }
-MAX_SESSION_DURATION = timedelta(hours=1)
+MAX_SESSION_DURATION = timedelta(minutes=90)
 FULL_RECORDING_RETENTION = timedelta(days=2)
 PLAYER_ACCESS_TTL = timedelta(hours=max(1, int(os.getenv("PLAYER_ACCESS_TTL_HOURS", "168"))))
 AGENT_HEARTBEAT_TIMEOUT = timedelta(seconds=max(60, int(os.getenv("AGENT_HEARTBEAT_TIMEOUT_SECONDS", "95"))))
@@ -508,7 +508,7 @@ class LocalStore:
                 field_id, field_name = self._session_field(session)
                 self._activity(
                     f"session:{session.id}:ended", "recording", "info", "Grabación finalizada",
-                    f"{field_name} · cierre automático después de una hora", expires_at,
+                    f"{field_name} · cierre automático a los 90 minutos", expires_at,
                     field_id=field_id, session_id=session.id, href=f"/fields/{field_id}",
                 )
                 changed = True
