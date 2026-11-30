@@ -5,6 +5,7 @@ import { CameraPreview, CloudCameraStatus } from './CameraPreview';
 import { AgentPairing } from './AgentPairing';
 import { CameraDialog } from './CameraDialog';
 import { DetectorCalibration } from './DetectorCalibration';
+import { DetectorSensitivity } from './DetectorSensitivity';
 import { CourtQrCard } from './CourtQrCard';
 import { cameraEndpoint, courtState, courtStateLabel, courtStateReason, sportLabel } from '../../lib/court';
 import { getDesktopRuntime, publicAppOrigin } from '../../lib/api';
@@ -216,6 +217,9 @@ export function CourtDetailPage({
                     Calibrar zona
                   </Button>
                 </div>
+              ) : null}
+              {camera && desktopAvailable && field.detection_mode === 'arms_up' ? (
+                <DetectorSensitivity camera={camera} onNotice={data.announce} />
               ) : null}
               <div className="capture-identity" role="group" aria-labelledby="cd-identity">
                 <div className="capture-identity__head">

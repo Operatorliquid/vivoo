@@ -520,6 +520,8 @@ export type LocalDetectorConfig = {
     hold_seconds: number;
     cooldown_seconds: number;
     max_gap_seconds: number;
+    minimum_wrist_lift_ratio?: number;
+    minimum_local_motion?: number;
   };
 };
 
@@ -530,13 +532,24 @@ export function getLocalDetectorConfig(cameraId: string) {
   });
 }
 
-export function updateLocalDetectorConfig(cameraId: string, payload: { pose_roi: [number, number, number, number] }) {
+export type LocalDetectorPatch = Partial<{
+  pose_roi: [number, number, number, number];
+  pose_image_size: number;
+  pose_person_confidence: number;
+  pose_keypoint_confidence: number;
+  pose_min_person_height_ratio: number;
+  pose_min_wrist_spread_ratio: number;
+  gesture_min_local_motion: number;
+  gesture_min_wrist_lift_ratio: number;
+}>;
+
+export function updateLocalDetectorConfig(cameraId: string, payload: LocalDetectorPatch) {
   return fetch(localAgentConfigUrl(cameraId), {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   }).then(async (response) => {
-    if (!response.ok) throw new Error('No pudimos guardar la zona en el agente local.');
+    if (!response.ok) throw new Error('No pudimos guardar la configuración en el agente local.');
     return response.json();
   });
 }

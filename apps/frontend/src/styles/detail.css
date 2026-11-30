@@ -557,3 +557,13 @@
   .cv-dialog__foot { flex-direction: column-reverse; }
   .cv-dialog__foot .cv-btn { width: 100%; }
 }
+
+.detector-sensitivity { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4); border: 1px solid var(--line-soft); border-radius: var(--radius-md); background: var(--surface-2); }
+.detector-live { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-2); }
+.detector-live > div { padding: 8px 10px; border-radius: var(--radius-sm); background: var(--surface); border: 1px solid var(--line-soft); }
+.detector-live dt { font-size: 11px; color: var(--text-muted); }
+.detector-live dd { margin: 2px 0 0; font-size: var(--text-sm); font-weight: 700; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.detector-live > .is-on { border-color: var(--brand-400); background: var(--brand-50); }
+.detector-live > .is-on dd { color: var(--brand-700); }
+.detector-live > .is-warn dd { color: var(--warn-600); }
+@media (max-width: 720px) { .detector-live { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
