@@ -442,6 +442,12 @@ class LocalStore:
             notification_id = f"recording-missing:{session.id}"
             if any(item.get("id") == notification_id for item in self.notifications):
                 continue
+            if any(
+                str(event.get("session_id") or "") == str(session.id)
+                and str(event.get("id", "")).endswith((":deleted", ":expired"))
+                for event in self.activity_events
+            ):
+                continue  # the video arrived and was deleted later
             field_id, field_name = self._session_field(session)
             title = "Un partido no subió su video completo"
             detail = (

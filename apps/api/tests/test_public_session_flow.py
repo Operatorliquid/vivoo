@@ -384,3 +384,14 @@ def test_finished_match_without_video_alerts_once() -> None:
     )
     ids = [item['id'] for item in store.notifications]
     assert ids.count(f'recording-missing:{session_id}') == 1
+
+
+def test_deleted_match_is_not_reported_as_missing() -> None:
+    session = client.post('/public/fields/field-01/sessions', json={
+        'display_name': 'Borrado', 'phone_e164': '+5491155550192', 'recording_consent': True, 'messaging_consent': False,
+    }, headers={'Idempotency-Key': 'deleted-video-session'})
+    session_id = UUID(session.json()['session_id'])
+    store.sessions[session_id].ended_at = datetime.now(timezone.utc) - timedelta(minutes=30)
+    store._activity(f'recording:x:deleted', 'recording', 'warning', 'Partido eliminado', 'Cancha', datetime.now(timezone.utc), session_id=session_id)
+    store.check_missing_recordings()
+    assert all(item['id'] != f'recording-missing:{session_id}' for item in store.notifications)
