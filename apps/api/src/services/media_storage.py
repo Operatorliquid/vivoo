@@ -181,6 +181,10 @@ class MediaStorage:
                 or completed.get("checksum") != checksum
             ):
                 raise HTTPException(status_code=409, detail="La subida completada no coincide")
+            if not self._object_exists(storage_key):
+                # The raw upload is removed once the worker publishes it; a late
+                # retry of the completion finds it gone (see the route).
+                raise HTTPException(status_code=410, detail="El video ya fue procesado")
             self.verify_upload(storage_key, size_bytes, checksum)
             return
         manifest = self.resumable_manifest(upload_id)
@@ -222,6 +226,20 @@ class MediaStorage:
         except Exception:
             temporary.unlink(missing_ok=True)
             raise
+
+    def _object_exists(self, storage_path: str) -> bool:
+        safe_path = self._safe_path(storage_path)
+        if not settings.s3_media_bucket:
+            return (Path(settings.local_media_root) / safe_path).is_file()
+        from botocore.exceptions import ClientError
+
+        try:
+            _s3_client().head_object(Bucket=settings.s3_media_bucket, Key=safe_path.as_posix())
+        except ClientError as error:
+            if error.response.get("Error", {}).get("Code") in {"404", "NoSuchKey", "NotFound"}:
+                return False
+            raise
+        return True
 
     def verify_upload(self, storage_path: str, expected_size: int, expected_checksum: str) -> None:
         safe_path = self._safe_path(storage_path)

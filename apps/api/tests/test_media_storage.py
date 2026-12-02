@@ -1,3 +1,4 @@
+from fastapi import HTTPException
 import asyncio
 import hashlib
 import sys
@@ -151,6 +152,13 @@ def test_resumable_upload_recovers_parts_and_completion_is_idempotent(tmp_path, 
     target = tmp_path / reservation["storage_key"]
     assert target.read_bytes() == content
     assert storage.start_resumable(request, "camera-01")["received_parts"] == [1, 2, 3, 4, 5]
+
+    # Once the worker published (and removed) the raw upload, a late retry of
+    # the completion is reported as already processed, never as a crash.
+    target.unlink()
+    with pytest.raises(HTTPException) as gone:
+        storage.complete_resumable(reservation["upload_id"], reservation["storage_key"], len(content), checksum)
+    assert gone.value.status_code == 410
 
 
 def test_s3_client_signs_with_v4_on_the_regional_endpoint(monkeypatch) -> None:

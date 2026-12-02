@@ -87,7 +87,14 @@ def complete_resumable_upload(upload_id: str, payload: ResumableUploadCompleteRe
         or (agent["camera_id"] and manifest.get("camera_id") != agent["camera_id"])
     ):
         raise HTTPException(status_code=403, detail="La subida pertenece a otra cámara")
-    media_storage.complete_resumable(upload_id, payload.storage_key, payload.size_bytes, payload.checksum)
+    try:
+        media_storage.complete_resumable(upload_id, payload.storage_key, payload.size_bytes, payload.checksum)
+    except HTTPException as error:
+        # A retry after the server already took (and processed) the match:
+        # the agent must see success, or it keeps retrying forever.
+        if error.status_code == 410 and store.recording_already_received(payload.session_id, payload.media_type):
+            return
+        raise
     store.mark_media_upload_available(payload.storage_key)
 
 

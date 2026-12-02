@@ -28,7 +28,10 @@ class AgentApiClient:
         self.max_retries = max(0, max_retries)
         self._opener = opener
 
-    def _request(self, method: str, path: str, payload: dict | None = None, idempotency_key: str | None = None) -> tuple[int, bytes]:
+    def _request(
+        self, method: str, path: str, payload: dict | None = None, idempotency_key: str | None = None,
+        timeout: float | None = None,
+    ) -> tuple[int, bytes]:
         headers = {"Authorization": f"Bearer {self.agent_key}", "Accept": "application/json"}
         body = None
         if payload is not None:
@@ -39,7 +42,7 @@ class AgentApiClient:
         request = Request(f"{self.base_url}{path}", data=body, headers=headers, method=method)
         for attempt in range(self.max_retries + 1):
             try:
-                with self._opener(request, timeout=self.timeout_seconds) as response:
+                with self._opener(request, timeout=timeout or self.timeout_seconds) as response:
                     return response.status, response.read()
             except HTTPError as error:
                 detail = error.read().decode("utf-8", errors="replace")
@@ -211,7 +214,9 @@ class AgentApiClient:
         self._request("POST", f"/agent/uploads/resumable/{upload_id}/complete", {
             "session_id": str(session_id), "media_type": media_type, "upload_id": upload_id,
             "storage_key": str(reservation["storage_key"]), "size_bytes": size_bytes, "checksum": checksum,
-        })
+        # The server joins the parts and copies them to storage before it
+        # answers: a whole match takes minutes, so do not give up after 10 s.
+        }, timeout=max(self.timeout_seconds, 60 + size_bytes / 2_000_000))
         return reservation | {"checksum": checksum, "size_bytes": size_bytes}
 
     def complete_upload(self, session_id: UUID, media_type: str, storage_key: str, size_bytes: int, checksum: str) -> None:

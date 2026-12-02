@@ -1750,6 +1750,12 @@ class LocalStore:
                 self._persist_runtime()
                 return
 
+    def recording_already_received(self, session_id: UUID, media_type: str) -> bool:
+        if media_type != "recording":
+            return False
+        recording = self.recordings.get(session_id)
+        return recording is not None and recording.status in {"processing", "available"}
+
     def finalize_progressive_recording(self, session_id: UUID, chunk_count: int, rotation_degrees: int = 0) -> dict[str, object]:
         """Join the chunks uploaded during the match into the full recording."""
         if session_id not in self.sessions:
@@ -2116,7 +2122,7 @@ class StoreRegistry:
                         return getattr(tenant, name)(access_token, *args, **kwargs)
                 raise HTTPException(status_code=404, detail="Acceso privado no encontrado")
             return access_call
-        if name in {"create_event", "finalize_progressive_recording"}:
+        if name in {"create_event", "finalize_progressive_recording", "recording_already_received"}:
             return lambda session_id, *args, **kwargs: getattr(self._tenant_for_session(session_id), name)(session_id, *args, **kwargs)
         if name == "register_media_upload":
             return lambda request, *args, **kwargs: self._tenant_for_session(request.session_id).register_media_upload(request, *args, **kwargs)
