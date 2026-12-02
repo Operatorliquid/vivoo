@@ -1,14 +1,23 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 import shutil
 import subprocess
+import sys
 import threading
 
 # Hardware decoding keeps a 4K/8 MP camera from saturating the club computer.
 # FFmpeg falls back to software when no decoder is available; if a GPU driver
 # still fails to deliver frames, it is disabled for the rest of the process.
 _HARDWARE_DECODING = {"enabled": True}
+
+# On Windows the decoders feeding the detector and the recorder run above
+# normal priority so updates, antivirus scans or a browser never starve them.
+ABOVE_NORMAL_PRIORITY = 0x00008000 if sys.platform == "win32" else 0
+
+
+def priority_flags() -> int:
+    return ABOVE_NORMAL_PRIORITY
 
 
 def hardware_decoding_enabled() -> bool:
@@ -23,6 +32,7 @@ def stream_bgr_frames(
     fps: int = 5,
     rotation_degrees: int = 0,
     drop_stale: bool | None = None,
+    on_frame: Callable[[object], None] | None = None,
 ) -> Iterator[object]:
     """Decode RTSP with FFmpeg TCP transport and yield BGR NumPy frames.
 
@@ -74,6 +84,7 @@ def stream_bgr_frames(
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         stdin=subprocess.DEVNULL,
+        creationflags=priority_flags(),
     )
     frame_size = width * height * 3
     if drop_stale is None:
@@ -100,12 +111,13 @@ def stream_bgr_frames(
                 if frame is None:
                     break
                 delivered += 1
+                _tap(on_frame, frame)
                 yield frame
         else:
             latest = _LatestFrame()
             reader = threading.Thread(
                 target=_drain_frames,
-                args=(read_frame, latest, stop_event),
+                args=(read_frame, latest, stop_event, on_frame),
                 name="courtvision-frames",
                 daemon=True,
             )
@@ -160,12 +172,29 @@ class _LatestFrame:
             return frame
 
 
-def _drain_frames(read_frame, latest: _LatestFrame, stop_event: threading.Event) -> None:
+def _tap(on_frame: Callable[[object], None] | None, frame: object) -> None:
+    if on_frame is None:
+        return
+    try:
+        on_frame(frame)
+    except Exception:  # a viewer must never stop the detector
+        pass
+
+
+def _drain_frames(
+    read_frame,
+    latest: _LatestFrame,
+    stop_event: threading.Event,
+    on_frame: Callable[[object], None] | None = None,
+) -> None:
     try:
         while not stop_event.is_set():
             frame = read_frame()
             if frame is None:
                 break
+            # Every decoded frame feeds the live view; the detector only takes
+            # the newest one when it is ready.
+            _tap(on_frame, frame)
             latest.put(frame)
     except (OSError, ValueError):
         pass

@@ -80,6 +80,22 @@ class AgentConfig:
         """Local relay when configured, otherwise the camera itself."""
         return self.relay_rtsp_url.strip() or self.camera.rtsp_url
 
+    @property
+    def detector_substream_url(self) -> str:
+        """Light secondary stream for the detector (and the live view in a match).
+
+        Through the local relay when there is one, so the camera keeps at most
+        two connections (main + light) whatever reads them; "" when the camera
+        has no known secondary stream.
+        """
+        if not self.camera.substream_rtsp_url:
+            return ""
+        relay = self.relay_rtsp_url.strip()
+        if relay:
+            parsed = urlsplit(relay)
+            return urlunsplit((parsed.scheme, parsed.netloc, f"{parsed.path.rstrip('/')}{SUBSTREAM_SUFFIX}", "", ""))
+        return self.camera.substream_rtsp_url
+
 
 def substream_path(stream_path: str) -> str:
     """Secondary (low-resolution) stream for common camera URL schemes.
@@ -102,6 +118,10 @@ def substream_path(stream_path: str) -> str:
     if lowered.rstrip("/").split("/")[-2:-1] == ["channels"] and stripped.endswith("01"):
         return stripped[:-2] + "02"
     return ""
+
+
+# Relay path of a camera's light stream: "<main relay path>-sub".
+SUBSTREAM_SUFFIX = "-sub"
 
 
 def relay_path_name(camera_id: str) -> str:

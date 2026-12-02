@@ -62,10 +62,18 @@ def test_relay_discovers_an_isolated_source_for_every_camera(tmp_path: Path) -> 
     )
 
     desired = run_mediamtx.desired_relay_sources(base)
+    main = {name: url for name, url in desired.items() if not name.endswith("-sub")}
+    light = {name: url for name, url in desired.items() if name.endswith("-sub")}
 
-    assert len(desired) == 2
-    assert len(set(desired)) == 2
-    assert set(desired.values()) == {
+    assert len(main) == 2
+    assert set(main.values()) == {
         "rtsp://club:secret@192.168.1.8:554/stream1",
         "rtsp://192.168.1.9:554/stream1",
+    }
+    # Each camera's light stream goes through the relay too: one camera
+    # connection for it, whatever reads it.
+    assert set(light) == {f"{name}-sub" for name in main}
+    assert set(light.values()) == {
+        "rtsp://club:secret@192.168.1.8:554/stream2",
+        "rtsp://192.168.1.9:554/stream2",
     }

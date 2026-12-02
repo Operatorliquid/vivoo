@@ -75,3 +75,141 @@ def test_live_view_is_light_while_a_match_records(tmp_path: Path) -> None:
     runtime.state.update(recording=True)
     url, light = runtime.preview_source()
     assert light is True and url.endswith("/stream2")
+
+
+def test_light_stream_goes_through_the_relay(tmp_path: Path) -> None:
+    from runtime.agent import LocalAgentRuntime
+
+    config = AgentConfig(
+        agent_token="token", storage_dir=str(tmp_path / "media"),
+        relay_rtsp_url="rtsp://127.0.0.1:8554/tveo-abc",
+        camera=CameraConfig(camera_id="camera-01", host="10.0.0.9", stream_path="/stream1"),
+    )
+    runtime = LocalAgentRuntime(tmp_path / "agent.json", config)
+    assert config.detector_substream_url == "rtsp://127.0.0.1:8554/tveo-abc-sub"
+    runtime._set_detector_choice("sub")
+    assert runtime._detector_source() == "rtsp://127.0.0.1:8554/tveo-abc-sub"
+
+
+def test_live_frames_feed_the_view_without_a_second_decoder() -> None:
+    import threading
+
+    from local.live_frames import LiveFrames
+
+    frames = LiveFrames()
+    assert frames.active is False
+    received = []
+
+    def consume():
+        for frame in frames.frames(fps=50):
+            received.append(frame)
+            if len(received) == 2:
+                return
+
+    reader = threading.Thread(target=consume)
+    reader.start()
+    import time
+    for value in ("a", "b"):
+        time.sleep(0.05)
+        frames.publish(value)
+    reader.join(timeout=2)
+    assert received == ["a", "b"]
+    assert frames.active is True
+
+
+def test_gesture_highlight_keeps_seconds_after_the_gesture() -> None:
+    from runtime.agent import HIGHLIGHT_AFTER_SECONDS, HIGHLIGHT_BEFORE_SECONDS
+
+    assert HIGHLIGHT_BEFORE_SECONDS == 30
+    assert 5 <= HIGHLIGHT_AFTER_SECONDS <= 10
+
+
+def test_gesture_clip_waits_after_the_gesture_and_includes_it(tmp_path: Path) -> None:
+    import threading
+    from datetime import datetime, timezone
+
+    runtime = _runtime(tmp_path)
+    runtime.state.update(active_session_id="00000000-0000-0000-0000-000000000001")
+    runtime.flush_outbox = lambda: None
+    runtime.highlight_after_seconds = 0.3
+    captured = {}
+    done = threading.Event()
+
+    def clip(event, seconds=30):
+        captured["seconds"] = seconds
+        captured["after"] = (event.buffer_end_at - event.occurred_at).total_seconds()
+        done.set()
+
+    runtime._queue_event_with_media = clip
+    runtime._handle_gesture(0.95, datetime.now(timezone.utc))
+    assert done.wait(timeout=3)
+    assert captured["after"] == 0.3
+    assert captured["seconds"] == 30.3
+
+
+def test_decoded_frames_reach_the_live_view(tmp_path: Path) -> None:
+    import shutil
+    import subprocess
+    import threading
+
+    import pytest
+
+    pytest.importorskip("numpy")
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("FFmpeg no está instalado")
+    from camera.frames import stream_bgr_frames
+
+    video = tmp_path / "clip.mp4"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=1280x720:d=2:r=15",
+         "-c:v", "libx264", "-preset", "ultrafast", str(video)],
+        check=True,
+    )
+    tapped = []
+    consumed = list(stream_bgr_frames(
+        str(video), threading.Event(), width=1280, height=720, fps=15, on_frame=tapped.append,
+    ))
+    assert len(consumed) >= 25
+    assert len(tapped) == len(consumed)
+    assert tapped[0].shape == (720, 1280, 3)
+
+
+def test_live_view_endpoint_streams_detector_frames_during_a_match(tmp_path: Path) -> None:
+    import threading
+    import time
+    import urllib.request
+
+    import pytest
+
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("cv2")
+    from local.live_frames import LiveFrames
+    from local.server import serve_local_agent
+
+    class Runtime:
+        live_frames = LiveFrames()
+
+        def shares_detector_frames(self):
+            return True
+
+    runtime = Runtime()
+    server = serve_local_agent(runtime, port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    stop = threading.Event()
+
+    def feed():
+        while not stop.is_set():
+            runtime.live_frames.publish(np.zeros((720, 1280, 3), dtype=np.uint8))
+            time.sleep(0.03)
+
+    threading.Thread(target=feed, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/v1/preview.mjpeg?mode=live"
+        with urllib.request.urlopen(url, timeout=5) as response:
+            assert response.headers["Content-Type"].startswith("multipart/x-mixed-replace")
+            chunk = response.read(4096)
+        assert chunk.startswith(b"--ffmpeg\r\nContent-Type: image/jpeg\r\nContent-Length: ")
+        assert b"\xff\xd8" in chunk  # JPEG start marker
+    finally:
+        stop.set()
+        server.shutdown()

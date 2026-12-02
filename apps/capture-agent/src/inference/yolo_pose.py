@@ -69,6 +69,11 @@ class YoloPoseDetector:
         self.model_name = model_name
         self.device = device
         self.image_size = image_size
+        # Set by the runtime: every decoded frame for the live view, the decoded
+        # size (None = derived from the model size) and the decoding rate.
+        self.frame_tap = None
+        self.frame_size: tuple[int, int] | None = None
+        self.decode_fps = 5
         self.person_confidence = person_confidence
         self.keypoint_confidence = keypoint_confidence
         self.rotation_degrees = rotation_degrees
@@ -112,12 +117,18 @@ class YoloPoseDetector:
         # single-pass detector saw, without the cost of decoding raw 2K/4K.
         detector_width = max(640, self.image_size, 1920 if self.far_zoom else 0)
         detector_height = max(360, round(detector_width * 9 / 16))
+        if self.frame_size:
+            # The light stream is analysed at its own size: enlarging it first
+            # costs time and adds no detail.
+            detector_width, detector_height = self.frame_size
         for frame in stream_bgr_frames(
             source,
             stop_event,
             width=detector_width,
             height=detector_height,
+            fps=self.decode_fps,
             rotation_degrees=self.rotation_degrees,
+            on_frame=self.frame_tap,
         ):
             if stop_event.is_set():
                 break

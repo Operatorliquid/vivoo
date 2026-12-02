@@ -43,6 +43,7 @@ FULL_RECORDING_RETENTION = timedelta(days=7)
 PLAYER_ACCESS_TTL = timedelta(hours=max(1, int(os.getenv("PLAYER_ACCESS_TTL_HOURS", "168"))))
 AGENT_HEARTBEAT_TIMEOUT = timedelta(seconds=max(60, int(os.getenv("AGENT_HEARTBEAT_TIMEOUT_SECONDS", "95"))))
 FALLBACK_JOB = "fallback_recording"
+HIGHLIGHT_MAX_AFTER = timedelta(seconds=15)
 PROCESSING_LEASE_TIMEOUT = timedelta(seconds=max(30, int(os.getenv("PROCESSING_LEASE_TIMEOUT_SECONDS", "120"))))
 MONTHLY_FAVORITE_RETENTION = timedelta(days=30)
 
@@ -868,6 +869,8 @@ class LocalStore:
         detector_status: str | None = None,
         detector_fps: float | None = None,
         detector_last_frame_at: datetime | None = None,
+        agent_version: str | None = None,
+        recording_error: str | None = None,
     ) -> None:
         camera = next((item for item in self.cameras if item["id"] == device_id or item["serial_number"] == device_id), None)
         if camera is None:
@@ -886,6 +889,9 @@ class LocalStore:
             camera["detector_fps"] = round(detector_fps, 2)
         if detector_last_frame_at is not None:
             camera["detector_last_frame_at"] = detector_last_frame_at.isoformat()
+        if agent_version:
+            camera["agent_version"] = agent_version
+        camera["recording_error"] = recording_error or None
         self._persist_configuration()
         if camera["status"] != previous_status:
             field_id = str(camera["field_id"])
@@ -1629,7 +1635,10 @@ class LocalStore:
         event_id, highlight_id = uuid4(), uuid4()
         requested_start = request.occurred_at - timedelta(seconds=30)
         window_start = max(requested_start, request.buffer_start_at) if request.buffer_start_at else requested_start
-        window_end = min(request.occurred_at, request.buffer_end_at) if request.buffer_end_at else request.occurred_at
+        # The agent may keep a few seconds after the gesture so the raised arms
+        # are visible in the clip (bounded to stop runaway windows).
+        latest_end = request.occurred_at + HIGHLIGHT_MAX_AFTER
+        window_end = min(latest_end, request.buffer_end_at) if request.buffer_end_at else request.occurred_at
         duration_seconds = max(0, int((window_end - window_start).total_seconds()))
         self.events_by_key[idem_key] = (event_id, highlight_id)
         self.highlights[highlight_id] = HighlightRecord(

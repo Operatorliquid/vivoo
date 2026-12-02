@@ -160,10 +160,11 @@ def test_gesture_clip_processing_never_blocks_detector_thread(tmp_path: Path) ->
     processing_started = threading.Event()
     allow_finish = threading.Event()
 
-    def slow_clip(_event):
+    def slow_clip(_event, **_kwargs):
         processing_started.set()
         allow_finish.wait(timeout=2)
 
+    runtime.highlight_after_seconds = 0
     runtime._queue_event_with_media = slow_clip
     runtime.flush_outbox = lambda: None
     started_at = time.monotonic()

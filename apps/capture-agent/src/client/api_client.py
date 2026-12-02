@@ -62,8 +62,9 @@ class AgentApiClient:
         detector_status: str | None = None,
         detector_fps: float | None = None,
         detector_last_frame_at: str | None = None,
+        recording_error: str | None = None,
     ) -> None:
-        self._request("POST", "/agent/heartbeat", {
+        payload = {
             "device_id": device_id,
             "observed_at": observed_at.isoformat(),
             "camera_status": camera_status,
@@ -72,7 +73,10 @@ class AgentApiClient:
             "detector_status": detector_status,
             "detector_fps": detector_fps,
             "detector_last_frame_at": detector_last_frame_at,
-        })
+        }
+        if recording_error:
+            payload["recording_error"] = recording_error[:300]
+        self._request("POST", "/agent/heartbeat", payload)
 
     def get_camera_config(self, camera_id: str) -> dict:
         _, body = self._request("GET", f"/agent/cameras/{camera_id}/config")

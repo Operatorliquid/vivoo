@@ -15,6 +15,7 @@ from config import DETECTOR_SETTINGS, AgentConfig, apply_detector_settings, norm
 from inference.events import NormalizedCaptureEvent, gesture_event, manual_event
 from inference.monitor import GestureMonitor
 from inference.yolo_pose import YoloPoseDetector
+from local.live_frames import LiveFrames
 from local.outbox import EventOutbox
 from local.state import StateStore
 from runtime.replays import LocalReplays
@@ -27,6 +28,10 @@ DETECTOR_MIN_FPS = 2.5
 # How long the main stream may stay that slow before the detector moves to the
 # camera's light secondary stream (the recording always keeps the main one).
 DETECTOR_SLOW_SECONDS = 15.0
+# Highlights keep the 30 s before the gesture and some seconds after it, so
+# the raised arms are clearly visible (and false positives easy to spot).
+HIGHLIGHT_BEFORE_SECONDS = 30
+HIGHLIGHT_AFTER_SECONDS = 8
 # Reconnections on the secondary stream before giving up on it for the camera.
 DETECTOR_SUBSTREAM_FAILURES = 3
 
@@ -41,6 +46,7 @@ class LocalAgentRuntime:
         self.recorder = LocalRecorder(config.resolved_storage_dir)
         self.replays = LocalReplays(config.resolved_storage_dir)
         self.api = AgentApiClient(config.cloud_api_url, config.agent_token) if config.agent_token else None
+        self.live_frames = LiveFrames()
         self.gesture_monitor = self._build_gesture_monitor()
         self._stop = threading.Event()
         self._consecutive_probe_failures = 0
@@ -51,11 +57,12 @@ class LocalAgentRuntime:
         self._detector_choice_path = config.resolved_storage_dir / "detector-stream.json"
         self._detector_choices = self._load_detector_choices()
         self._detector_slow_since: float | None = None
+        self.highlight_after_seconds = HIGHLIGHT_AFTER_SECONDS
         self._substream_failures = 0
 
     def _build_gesture_monitor(self) -> GestureMonitor:
         roi = normalize_roi(self.config.pose_roi)
-        return GestureMonitor(
+        monitor = GestureMonitor(
             detector=YoloPoseDetector(
                 model_name=self.config.pose_model,
                 device=self.config.pose_device,
@@ -83,6 +90,9 @@ class LocalAgentRuntime:
             max_positive_gap_seconds=self.config.gesture_max_gap_seconds,
             merge_window_seconds=self.config.gesture_merge_window_seconds,
         )
+        # The live view during a match is fed by the frames the detector decodes.
+        monitor.detector.frame_tap = self.live_frames.publish
+        return monitor
 
     def safe_status(self) -> dict[str, object]:
         return {
@@ -218,11 +228,15 @@ class LocalAgentRuntime:
                 self.config.camera.camera_id,
                 status,
                 datetime.now(timezone.utc),
-                "0.9.0",
+                AGENT_VERSION,
                 UUID(str(recording_session_id)) if recording_session_id else None,
                 str(snapshot.get("gesture_detector_status") or "idle"),
                 float(snapshot.get("gesture_inference_fps") or 0.0),
                 str(snapshot["gesture_last_frame_at"]) if snapshot.get("gesture_last_frame_at") else None,
+                # A match without a running recorder is reported with the cause.
+                (
+                    str(snapshot.get("last_error") or "") or self.recorder.last_error() or "Grabador detenido"
+                ) if snapshot.get("active_session_id") and not self.recorder.running else None,
             )
             self.state.update(last_heartbeat_at=datetime.now(timezone.utc).isoformat(), last_error=None)
         except AgentApiError as error:
@@ -355,7 +369,7 @@ class LocalAgentRuntime:
                 return uploaded_any
         return uploaded_any
 
-    def _queue_event_with_media(self, event: NormalizedCaptureEvent) -> None:
+    def _queue_event_with_media(self, event: NormalizedCaptureEvent, seconds: int = 30) -> None:
         with self._recording_lock:
             if not self.state.snapshot().get("active_session_id"):
                 raise ValueError("No hay un partido activo")
@@ -363,7 +377,7 @@ class LocalAgentRuntime:
             if not self.recorder.running:
                 raise ValueError("La cámara todavía no está grabando")
             source_path = self.config.resolved_storage_dir / "highlight-sources" / f"{event.source_id}.mp4"
-            self.recorder.export_recent_clip(source_path, seconds=30)
+            self.recorder.export_recent_clip(source_path, seconds=seconds)
             session_id = str(self.state.snapshot()["active_session_id"])
             self.outbox.enqueue(event, session_id=session_id, local_source_path=source_path)
             self.state.update(queued_events=self.outbox.pending_count())
@@ -434,30 +448,34 @@ class LocalAgentRuntime:
         self.state.update(gesture_detector_stream="sub" if choice == "sub" else "main")
 
     def _detector_on_substream(self) -> bool:
-        substream = self.config.camera.substream_rtsp_url
+        substream = self.config.detector_substream_url
         return bool(substream) and self.gesture_monitor.source == substream
 
     def _detector_source(self) -> str:
-        substream = self.config.camera.substream_rtsp_url
+        substream = self.config.detector_substream_url
         if substream and self._detector_choices.get(self._detector_key()) == "sub":
             return substream
         return self.config.media_rtsp_url
 
     def preview_source(self) -> tuple[str, bool]:
-        """Live-view source: full quality when idle, light while a match records.
+        """Live-view source when it is not fed by the detector's frames.
 
-        During a match the detector must keep its frame rate, so the preview
-        uses the camera's light stream (or a cheap rendering of the main one).
+        Full quality when idle; during a match, the light stream through the
+        relay (no extra camera connection) or a cheap rendering of the main one.
         """
         if not self.state.snapshot().get("recording"):
             return self.config.media_rtsp_url, False
-        substream = self.config.camera.substream_rtsp_url
+        substream = self.config.detector_substream_url
         if substream and self._detector_choices.get(self._detector_key()) != "main-forced":
             return substream, True
         return self.config.media_rtsp_url, True
 
+    def shares_detector_frames(self) -> bool:
+        """During a match the live view reuses the detector's decoded frames."""
+        return bool(self.state.snapshot().get("recording")) and self.gesture_monitor.running and self.live_frames.active
+
     def _watch_detector_speed(self, fps: float, now: float | None = None) -> None:
-        if self._detector_on_substream() or not self.config.camera.substream_rtsp_url:
+        if self._detector_on_substream() or not self.config.detector_substream_url:
             self._detector_slow_since = None
             return
         if self._detector_choices.get(self._detector_key()) == "main-forced":
@@ -511,8 +529,8 @@ class LocalAgentRuntime:
             event_type=event.event_type,
             occurred_at=event.occurred_at,
             confidence=event.confidence,
-            buffer_start_at=occurred_at - timedelta(seconds=30),
-            buffer_end_at=occurred_at,
+            buffer_start_at=occurred_at - timedelta(seconds=HIGHLIGHT_BEFORE_SECONDS),
+            buffer_end_at=occurred_at + timedelta(seconds=self.highlight_after_seconds),
         )
         self.state.update(
             last_gesture_at=occurred_at.isoformat(),
@@ -529,12 +547,18 @@ class LocalAgentRuntime:
         self,
         event: NormalizedCaptureEvent,
     ) -> None:
+        # Keep recording past the gesture before cutting, outside the locks so
+        # the recorder and later gestures are never held up meanwhile.
+        if event.buffer_end_at and event.buffer_end_at > event.occurred_at:
+            self._stop.wait((event.buffer_end_at - event.occurred_at).total_seconds())
         # Clip extraction is serialized because ffmpeg reads the same rolling
         # buffer, but valid gestures are queued as threads instead of being
         # silently discarded while the previous clip is still being assembled.
         with self._event_lock:
             try:
-                self._queue_event_with_media(event)
+                self._queue_event_with_media(
+                    event, seconds=HIGHLIGHT_BEFORE_SECONDS + self.highlight_after_seconds,
+                )
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                 self.state.update(last_error=f"No se pudo guardar el gesto: {error}")
                 return
@@ -550,9 +574,19 @@ class LocalAgentRuntime:
             and bool(self.config.camera.host)
         )
         if should_run:
+            source = self._detector_source()
+            detector = self.gesture_monitor.detector
+            if source == self.config.detector_substream_url:
+                # Light stream: analysed at its own size, decoded at 15 FPS so
+                # the live view stays smooth (the detector takes the newest).
+                detector.frame_size = (1280, 720)
+                detector.decode_fps = 15
+            else:
+                detector.frame_size = None
+                detector.decode_fps = 5
             # start() is a no-op when the source is unchanged and restarts the
             # detector when it moves between the main and the light stream.
-            self.gesture_monitor.start(self._detector_source())
+            self.gesture_monitor.start(source)
             return
         if self.gesture_monitor.running:
             self.gesture_monitor.stop()

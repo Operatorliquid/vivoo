@@ -7,6 +7,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from camera.preview import stream_mjpeg
+from local.live_frames import encode_jpeg
 from runtime.supervisor import MultiCameraSupervisor
 
 
@@ -37,6 +38,24 @@ def serve_local_agent(runtime: MultiCameraSupervisor, host: str = "127.0.0.1", p
             if not isinstance(value, dict):
                 raise ValueError("El payload debe ser un objeto")
             return value
+
+        def _stream_detector_frames(self, runtime: Any, fps: int) -> None:
+            """Live view from the frames the detector already decodes (one decode, one camera connection)."""
+            self._headers(200, "multipart/x-mixed-replace; boundary=ffmpeg")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            try:
+                for frame in runtime.live_frames.frames(fps):
+                    jpeg = encode_jpeg(frame, 82)
+                    if jpeg is None:
+                        return
+                    self.wfile.write(
+                        b"--ffmpeg\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                        + str(len(jpeg)).encode() + b"\r\n\r\n" + jpeg + b"\r\n"
+                    )
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                return
 
         def _send_file(self, path: Path, content_type: str) -> None:
             """Serve a file with HTTP range support so the video can be scrubbed."""
@@ -157,6 +176,10 @@ def serve_local_agent(runtime: MultiCameraSupervisor, host: str = "127.0.0.1", p
                 fps = 15 if mode == "live" else 1
                 try:
                     selected_runtime = selected(camera_id)
+                    if selected_runtime.shares_detector_frames():
+                        # 10 FPS is smooth enough on a TV and keeps the AI's margin.
+                        self._stream_detector_frames(selected_runtime, min(fps, 10))
+                        return
                     preview_url, light = selected_runtime.preview_source()
                     stream = stream_mjpeg(
                         preview_url,

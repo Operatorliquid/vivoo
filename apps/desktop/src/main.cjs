@@ -5,6 +5,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
+const os = require('node:os');
 const path = require('node:path');
 
 const DASHBOARD_URL = process.env.COURTVISION_DASHBOARD_URL || 'https://appvivoo.com';
@@ -73,6 +74,15 @@ function spawnManaged(name, command, args, env = {}) {
   });
   managed.set(name, child);
   serviceStartedAt.set(name, Date.now());
+  // Recording, relay and the gesture AI run above normal priority so Windows
+  // updates, antivirus scans or a browser cannot starve them during a match.
+  if (child.pid) {
+    try {
+      os.setPriority(child.pid, os.constants.priority.PRIORITY_ABOVE_NORMAL);
+    } catch (error) {
+      log(`${name}: no se pudo subir la prioridad (${error.message})`);
+    }
+  }
   child.stdout.on('data', (chunk) => log(`[${name}] ${chunk}`));
   child.stderr.on('data', (chunk) => log(`[${name}] ${chunk}`));
   child.on('error', (error) => log(`${name} no pudo iniciarse: ${error.message}`));

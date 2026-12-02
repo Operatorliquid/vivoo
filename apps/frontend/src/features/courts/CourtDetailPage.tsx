@@ -114,11 +114,18 @@ export function CourtDetailPage({
                 {desktopAvailable
                   ? <CameraPreview camera={camera} paused={liveOpen || calibrationOpen} onFullscreen={() => setLiveOpen(true)} />
                   : <CloudCameraStatus camera={camera} />}
+                {camera.recording_error && camera.status !== 'offline' ? (
+                  <p className="camera-recording-alert" role="alert">
+                    <b>La PC del club no está guardando el video.</b> El partido sigue abierto pero el grabador se detuvo:
+                    {' '}{camera.recording_error}. Terminá el partido y empezá uno nuevo; si se repite, revisá la conexión de la cámara.
+                  </p>
+                ) : null}
                 <dl className="spec-list">
                   <div><dt>Cámara</dt><dd>{camera.name}</dd></div>
                   <div><dt>Origen</dt><dd className="t-meta">{endpoint ?? 'Sin definir'}</dd></div>
                   <div><dt>Serie</dt><dd className="t-meta">{camera.serial_number || '—'}</dd></div>
                   <div><dt>Credenciales</dt><dd>{camera.password_configured ? 'Guardadas' : 'Sin contraseña'}</dd></div>
+                  {camera.agent_version ? <div><dt>Versión de vivoo</dt><dd className="t-meta">{camera.agent_version}</dd></div> : null}
                 </dl>
                 <AgentPairing
                   camera={camera}

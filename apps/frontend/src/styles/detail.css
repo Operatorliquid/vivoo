@@ -568,3 +568,10 @@
 .detector-live > .is-warn dd { color: var(--warn-600); }
 @media (max-width: 720px) { .detector-live { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .detector-sensitivity__warning { margin: 0; padding: var(--space-3); border-radius: var(--radius-sm); background: var(--warn-50, #fff7e6); color: var(--warn-700, #8a5a00); font-size: var(--text-sm); line-height: 1.45; }
+
+.camera-recording-alert {
+  margin: 12px 0 0; padding: 10px 12px; border-radius: 10px;
+  font-size: 13px; line-height: 1.45;
+  color: var(--cv-danger-text, #ffd7d7); background: var(--cv-danger-surface, rgb(220 38 38 / 0.16));
+  border: 1px solid var(--cv-danger-border, rgb(220 38 38 / 0.45));
+}

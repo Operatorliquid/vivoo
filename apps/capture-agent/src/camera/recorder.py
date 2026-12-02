@@ -6,6 +6,8 @@ import subprocess
 import time
 from typing import Callable
 
+from camera.frames import priority_flags
+
 
 class LocalRecorder:
     """Session recorder backed by crash-tolerant five-second MPEG-TS segments."""
@@ -75,12 +77,42 @@ class LocalRecorder:
             *segment_args,
             str(output),
         ]
+        self._close_log()
+        log_path = self.storage_dir / "recordings" / "recorder.log"
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            if log_path.exists() and log_path.stat().st_size > 512 * 1024:
+                log_path.replace(log_path.with_suffix(".log.1"))
+            self._log = log_path.open("ab")
+        except OSError:
+            self._log = None
         self.process = self.popen(
             self.command,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=self._log if self._log is not None else subprocess.DEVNULL,
+            creationflags=priority_flags(),
         )
         self.started_at = time.monotonic()
+
+    def _close_log(self) -> None:
+        log = getattr(self, "_log", None)
+        if log is not None:
+            try:
+                log.close()
+            except OSError:
+                pass
+        self._log = None
+
+    def last_error(self) -> str:
+        """Last FFmpeg message of the recorder, for remote diagnosis."""
+        log_path = self.storage_dir / "recordings" / "recorder.log"
+        try:
+            with log_path.open("rb") as source:
+                source.seek(max(0, log_path.stat().st_size - 600))
+                lines = [line for line in source.read().decode("utf-8", "replace").splitlines() if line.strip()]
+        except OSError:
+            return ""
+        return lines[-1][-240:] if lines else ""
 
     def _terminate_process(self) -> None:
         if self.process is not None and self.process.poll() is None:

@@ -14,7 +14,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-from config import relay_path_name
+from config import SUBSTREAM_SUFFIX, relay_path_name, substream_path
 
 
 API_PATH_URL = "http://127.0.0.1:9997/v3/paths/get/courtvision"
@@ -28,7 +28,7 @@ class CameraNotConfigured(ValueError):
     pass
 
 
-def camera_url(config_path: Path) -> str:
+def camera_url(config_path: Path, light: bool = False) -> str:
     payload = json.loads(config_path.read_text(encoding="utf-8"))
     camera = payload["camera"]
     host = str(camera["host"]).strip()
@@ -38,6 +38,10 @@ def camera_url(config_path: Path) -> str:
     stream_path = str(camera.get("stream_path", "/stream1")).strip() or "/stream1"
     if not stream_path.startswith("/"):
         stream_path = f"/{stream_path}"
+    if light:
+        stream_path = substream_path(stream_path)
+        if not stream_path:
+            raise CameraNotConfigured("La cámara no tiene una señal liviana conocida")
     username = quote(str(camera.get("username", "")), safe="")
     password = quote(str(camera.get("password", "")), safe="")
     credentials = f"{username}:{password}@" if username else ""
@@ -61,6 +65,13 @@ def desired_relay_sources(base_config: Path) -> dict[str, str]:
             identifier = camera_id(path)
             if identifier:
                 desired[relay_path_name(identifier)] = camera_url(path)
+                try:
+                    # The light stream shares the relay: the camera sees one
+                    # connection for it however many readers (detector,
+                    # live view) use it.
+                    desired[relay_path_name(identifier) + SUBSTREAM_SUFFIX] = camera_url(path, light=True)
+                except CameraNotConfigured:
+                    pass
         except (OSError, KeyError, TypeError, CameraNotConfigured, json.JSONDecodeError):
             continue
     return desired
@@ -196,7 +207,10 @@ def supervise(agent_config: Path, binary: Path, relay_config: Path) -> int:
             stalled = False
             for sample in relay_samples():
                 name = str(sample.get("name", ""))
-                if name not in desired:
+                if name not in desired or name.endswith(SUBSTREAM_SUFFIX):
+                    # A stalled light stream only affects the detector, which
+                    # reconnects by itself; never restart the relay (and cut
+                    # the recording) for it.
                     continue
                 progress = stream_progress.setdefault(name, StreamProgress())
                 if progress.observe(sample, now):

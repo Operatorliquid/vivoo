@@ -171,6 +171,7 @@ class HeartbeatRequest(BaseModel):
     detector_status: str | None = Field(default=None, max_length=32)
     detector_fps: float | None = Field(default=None, ge=0, le=120)
     detector_last_frame_at: datetime | None = None
+    recording_error: str | None = Field(default=None, max_length=300)
 
 
 class AgentCameraConfig(BaseModel):
