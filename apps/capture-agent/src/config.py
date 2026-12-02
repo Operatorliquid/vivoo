@@ -31,6 +31,14 @@ class CameraConfig:
     def rtsp_url(self) -> str:
         return build_rtsp_url(self.host, self.rtsp_port, self.stream_path, self.username, self.password)
 
+    @property
+    def substream_rtsp_url(self) -> str:
+        """The camera's light secondary stream, when its URL scheme is known."""
+        path = substream_path(self.stream_path)
+        if not path or not self.host:
+            return ""
+        return build_rtsp_url(self.host, self.rtsp_port, path, self.username, self.password)
+
 
 @dataclass
 class AgentConfig:
@@ -71,6 +79,29 @@ class AgentConfig:
     def media_rtsp_url(self) -> str:
         """Local relay when configured, otherwise the camera itself."""
         return self.relay_rtsp_url.strip() or self.camera.rtsp_url
+
+
+def substream_path(stream_path: str) -> str:
+    """Secondary (low-resolution) stream for common camera URL schemes.
+
+    Tapo ``/stream1`` -> ``/stream2``; Hikvision ``/Streaming/Channels/101``
+    -> ``102``; Dahua ``subtype=0`` -> ``subtype=1``. Unknown schemes return "".
+    """
+    path = (stream_path or "").strip()
+    if not path:
+        return ""
+    if not path.startswith("/"):
+        path = f"/{path}"
+    lowered = path.lower()
+    if lowered.rstrip("/").endswith("/stream1"):
+        return path.rstrip("/")[: -len("stream1")] + "stream2"
+    if "subtype=0" in lowered:
+        index = lowered.index("subtype=0")
+        return path[:index] + "subtype=1" + path[index + len("subtype=0"):]
+    stripped = path.rstrip("/")
+    if lowered.rstrip("/").split("/")[-2:-1] == ["channels"] and stripped.endswith("01"):
+        return stripped[:-2] + "02"
+    return ""
 
 
 def relay_path_name(camera_id: str) -> str:

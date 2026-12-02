@@ -43,9 +43,12 @@ def _start_preview(command: list[str]) -> subprocess.Popen[bytes]:
 # PC, which is acceptable there.
 PREVIEW_SCALE = "scale='min(1920,iw)':-2:flags=lanczos"
 PREVIEW_JPEG_QUALITY = "2"
+# During a match the detector has priority: a light preview costs little.
+LIGHT_PREVIEW_SCALE = "scale='min(1280,iw)':-2:flags=fast_bilinear"
+LIGHT_PREVIEW_JPEG_QUALITY = "5"
 
 
-def stream_mjpeg(rtsp_url: str, fps: int, rotation_degrees: int = 0) -> Iterator[bytes]:
+def stream_mjpeg(rtsp_url: str, fps: int, rotation_degrees: int = 0, light: bool = False) -> Iterator[bytes]:
     if fps not in (1, 15):
         raise ValueError("Velocidad de preview inválida")
     ffmpeg = shutil.which("ffmpeg")
@@ -60,7 +63,7 @@ def stream_mjpeg(rtsp_url: str, fps: int, rotation_degrees: int = 0) -> Iterator
     if rotation_degrees not in rotations:
         raise ValueError("La rotación debe ser 0, 90, 180 o 270 grados")
     process = _start_preview(
-        [ffmpeg, "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-timeout", "8000000", "-i", rtsp_url, "-an", "-vf", f"fps={fps},{rotations[rotation_degrees]}{PREVIEW_SCALE}", "-q:v", PREVIEW_JPEG_QUALITY, "-f", "mpjpeg", "-boundary_tag", "ffmpeg", "pipe:1"],
+        [ffmpeg, "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-timeout", "8000000", "-i", rtsp_url, "-an", "-vf", f"fps={fps},{rotations[rotation_degrees]}{LIGHT_PREVIEW_SCALE if light else PREVIEW_SCALE}", "-q:v", LIGHT_PREVIEW_JPEG_QUALITY if light else PREVIEW_JPEG_QUALITY, "-f", "mpjpeg", "-boundary_tag", "ffmpeg", "pipe:1"],
     )
     try:
         if process.stdout is None:

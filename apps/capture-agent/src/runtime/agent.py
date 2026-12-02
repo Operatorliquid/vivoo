@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 import subprocess
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import UUID
@@ -18,7 +20,15 @@ from local.state import StateStore
 from runtime.replays import LocalReplays
 
 
-AGENT_VERSION = "0.9.10"
+AGENT_VERSION = "0.9.11"
+
+# Below this rate a one-second gesture can fall between analysed frames.
+DETECTOR_MIN_FPS = 2.5
+# How long the main stream may stay that slow before the detector moves to the
+# camera's light secondary stream (the recording always keeps the main one).
+DETECTOR_SLOW_SECONDS = 40.0
+# Reconnections on the secondary stream before giving up on it for the camera.
+DETECTOR_SUBSTREAM_FAILURES = 3
 
 
 class LocalAgentRuntime:
@@ -38,6 +48,10 @@ class LocalAgentRuntime:
         self._event_lock = threading.Lock()
         self._outbox_flush_lock = threading.Lock()
         self._media_flush_lock = threading.Lock()
+        self._detector_choice_path = config.resolved_storage_dir / "detector-stream.json"
+        self._detector_choices = self._load_detector_choices()
+        self._detector_slow_since: float | None = None
+        self._substream_failures = 0
 
     def _build_gesture_monitor(self) -> GestureMonitor:
         roi = normalize_roi(self.config.pose_roi)
@@ -372,7 +386,92 @@ class LocalAgentRuntime:
         return {"accepted": False, "queued": True, "source_id": event.source_id}
 
     def _gesture_status(self, status: str, detail: str) -> None:
+        on_substream = self._detector_on_substream()
+        if on_substream and status == "running":
+            detail = f"{detail} · señal liviana"
         self.state.update(gesture_detector_status=status, gesture_detector_detail=detail)
+        if not on_substream:
+            return
+        if status == "running":
+            self._substream_failures = 0
+        elif status in {"reconnecting", "unavailable"}:
+            self._substream_failures += 1
+            if self._substream_failures >= DETECTOR_SUBSTREAM_FAILURES:
+                # The secondary stream does not answer: back to the main one for good.
+                self._set_detector_choice("main-forced")
+
+    # -- Detector stream -------------------------------------------------
+    # The recording always uses the camera's main stream (4K stays 4K). The
+    # detector only needs to *see* the gesture: on computers too slow to decode
+    # 4K H.265 several times per second it moves to the camera's light
+    # secondary stream, keeps that choice, and returns to the main stream if
+    # the secondary one never answers.
+
+    def _detector_key(self) -> str:
+        camera = self.config.camera
+        return f"{camera.host}|{camera.rtsp_port}|{camera.stream_path}"
+
+    def _load_detector_choices(self) -> dict[str, str]:
+        try:
+            value = json.loads(self._detector_choice_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return {str(key): str(item) for key, item in value.items()} if isinstance(value, dict) else {}
+
+    def _set_detector_choice(self, choice: str) -> None:
+        if self._detector_choices.get(self._detector_key()) == choice:
+            return
+        self._detector_choices[self._detector_key()] = choice
+        self._detector_slow_since = None
+        self._substream_failures = 0
+        try:
+            self._detector_choice_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self._detector_choice_path.with_suffix(".tmp")
+            temporary.write_text(json.dumps(self._detector_choices), encoding="utf-8")
+            temporary.replace(self._detector_choice_path)
+        except OSError:
+            pass
+        self.state.update(gesture_detector_stream="sub" if choice == "sub" else "main")
+
+    def _detector_on_substream(self) -> bool:
+        substream = self.config.camera.substream_rtsp_url
+        return bool(substream) and self.gesture_monitor.source == substream
+
+    def _detector_source(self) -> str:
+        substream = self.config.camera.substream_rtsp_url
+        if substream and self._detector_choices.get(self._detector_key()) == "sub":
+            return substream
+        return self.config.media_rtsp_url
+
+    def preview_source(self) -> tuple[str, bool]:
+        """Live-view source: full quality when idle, light while a match records.
+
+        During a match the detector must keep its frame rate, so the preview
+        uses the camera's light stream (or a cheap rendering of the main one).
+        """
+        if not self.state.snapshot().get("recording"):
+            return self.config.media_rtsp_url, False
+        substream = self.config.camera.substream_rtsp_url
+        if substream and self._detector_choices.get(self._detector_key()) != "main-forced":
+            return substream, True
+        return self.config.media_rtsp_url, True
+
+    def _watch_detector_speed(self, fps: float, now: float | None = None) -> None:
+        if self._detector_on_substream() or not self.config.camera.substream_rtsp_url:
+            self._detector_slow_since = None
+            return
+        if self._detector_choices.get(self._detector_key()) == "main-forced":
+            return
+        now = time.monotonic() if now is None else now
+        if fps <= 0 or fps >= DETECTOR_MIN_FPS:
+            self._detector_slow_since = None
+            return
+        if self._detector_slow_since is None:
+            self._detector_slow_since = now
+        elif now - self._detector_slow_since >= DETECTOR_SLOW_SECONDS:
+            # Applied by the background loop: the monitor cannot restart itself
+            # from inside its own callback.
+            self._set_detector_choice("sub")
 
     def _gesture_observation(
         self,
@@ -393,6 +492,7 @@ class LocalAgentRuntime:
             gesture_inference_fps=round(fps, 2),
             gesture_inference_ms=round(inference_ms, 1),
         )
+        self._watch_detector_speed(fps)
 
     def _handle_gesture(self, confidence: float, occurred_at: datetime) -> None:
         if self.config.camera.detection_mode != "arms_up":
@@ -450,7 +550,9 @@ class LocalAgentRuntime:
             and bool(self.config.camera.host)
         )
         if should_run:
-            self.gesture_monitor.start(self.config.media_rtsp_url)
+            # start() is a no-op when the source is unchanged and restarts the
+            # detector when it moves between the main and the light stream.
+            self.gesture_monitor.start(self._detector_source())
             return
         if self.gesture_monitor.running:
             self.gesture_monitor.stop()

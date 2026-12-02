@@ -157,10 +157,12 @@ def serve_local_agent(runtime: MultiCameraSupervisor, host: str = "127.0.0.1", p
                 fps = 15 if mode == "live" else 1
                 try:
                     selected_runtime = selected(camera_id)
+                    preview_url, light = selected_runtime.preview_source()
                     stream = stream_mjpeg(
-                        selected_runtime.config.media_rtsp_url,
+                        preview_url,
                         fps,
                         selected_runtime.config.pose_rotation_degrees,
+                        light=light,
                     )
                     self._headers(200, "multipart/x-mixed-replace; boundary=ffmpeg")
                     self.send_header("Cache-Control", "no-store")
