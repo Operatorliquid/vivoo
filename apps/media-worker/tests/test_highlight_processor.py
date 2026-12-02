@@ -39,7 +39,6 @@ def test_watermarked_highlight_is_baked_with_h264_instead_of_stream_copy(tmp_pat
 import shutil  # noqa: E402
 import subprocess  # noqa: E402
 
-import pytest  # noqa: E402
 
 from clipping.highlight_processor import ClipRequest as _Clip, WatermarkRequest, assemble_highlight, video_codec, watermark_recording  # noqa: E402
 
@@ -87,10 +86,8 @@ def test_burn_option_keeps_the_previous_behaviour(tmp_path: Path) -> None:
 
 
 @needs_ffmpeg
-def test_4k_highlights_are_capped_at_1080p_and_small_ones_are_not_upscaled(tmp_path: Path) -> None:
+def test_highlights_keep_the_camera_resolution(tmp_path: Path) -> None:
     big = assemble_highlight(_Clip(_source(tmp_path / "big.mp4", "3840x2160", "libx264"), tmp_path / "big-out.mp4", 0, 2, WATERMARK))
     small = assemble_highlight(_Clip(_source(tmp_path / "small.mp4", "1280x720", "libx264"), tmp_path / "small-out.mp4", 0, 2, WATERMARK))
-    portrait = assemble_highlight(_Clip(_source(tmp_path / "tall.mp4", "2160x3840", "libx264"), tmp_path / "tall-out.mp4", 0, 2, WATERMARK))
-    assert (_stream(big)["width"], _stream(big)["height"]) == ("1920", "1080")
+    assert (_stream(big)["width"], _stream(big)["height"]) == ("3840", "2160")
     assert (_stream(small)["width"], _stream(small)["height"]) == ("1280", "720")
-    assert (_stream(portrait)["width"], _stream(portrait)["height"]) == ("1080", "1920")

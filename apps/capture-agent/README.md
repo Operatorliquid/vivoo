@@ -67,7 +67,7 @@ no se subieron nunca se borran.
   así el partido se publica en segundos y se ve en cualquier TV o celular.
 - En la nube, los partidos H.264 se publican sin recodificar (el panel dibuja
   la marca vivoo sobre el reproductor). H.265 se convierte a H.264 1080p. Los
-  highlights se entregan como máximo en 1080p.
+  highlights conservan la resolución completa de la cámara.
 
 ## Cómo decide el detector
 

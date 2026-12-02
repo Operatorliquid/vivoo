@@ -21,20 +21,19 @@ class WatermarkRequest:
     watermark_path: Path
 
 
-# Output never exceeds 1080p: 4K clips were several times heavier to encode on
-# the server, too large for WhatsApp and no sharper on a phone. Smaller sources
-# keep their size.
+# Highlights keep the camera's full resolution: they are what players share.
+# Only full matches that must be converted from H.265 are reduced to 1080p, so
+# a 90-minute 4K conversion does not take hours on the server.
 FIT_1080 = "scale=w='min(iw,1920)':h='min(ih,1920)':force_original_aspect_ratio=decrease:force_divisible_by=2"
 
 WATERMARK_FILTER = (
-    f"[0:v]{FIT_1080}[src];"
     "[1:v]format=rgba,colorchannelmixer=aa=0.82[mark];"
-    "[mark][src]scale2ref=w=trunc(main_w*0.18/2)*2:h=-1[wm][base];"
+    "[mark][0:v]scale2ref=w=trunc(main_w*0.18/2)*2:h=-1[wm][base];"
     "[base][wm]overlay=x=W-w-W*0.025:y=H-h-H*0.035:format=auto:shortest=1:eof_action=endall[v]"
 )
 
 
-def _watermark_args(watermark_path: Path, duration_seconds: int | None = None) -> list[str]:
+def _watermark_args(watermark_path: Path, duration_seconds: int | None = None, fit_1080: bool = False) -> list[str]:
     if not watermark_path.is_file():
         raise FileNotFoundError(f"Marca de agua no encontrada: {watermark_path}")
     args = [
@@ -43,7 +42,8 @@ def _watermark_args(watermark_path: Path, duration_seconds: int | None = None) -
     if duration_seconds is not None:
         args.extend(["-t", str(duration_seconds)])
     args.extend([
-        "-filter_complex", WATERMARK_FILTER,
+        "-filter_complex", f"[0:v]{FIT_1080}[src];" + WATERMARK_FILTER.replace("[mark][0:v]", "[mark][src]", 1)
+        if fit_1080 else WATERMARK_FILTER,
         "-map", "[v]", "-map", "0:a?",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
         "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
@@ -92,13 +92,13 @@ def build_publish_command(request: WatermarkRequest) -> list[str]:
     ]
 
 
-def build_watermark_command(request: WatermarkRequest) -> list[str]:
+def build_watermark_command(request: WatermarkRequest, fit_1080: bool = False) -> list[str]:
     if request.source_path.resolve() == request.output_path.resolve():
         raise ValueError("La salida marcada debe ser distinta del archivo fuente")
     return [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
         "-i", str(request.source_path),
-        *_watermark_args(request.watermark_path),
+        *_watermark_args(request.watermark_path, fit_1080=fit_1080),
         str(request.output_path),
     ]
 
@@ -159,9 +159,10 @@ def watermark_recording(request: WatermarkRequest, burn_watermark: bool = False)
     """
     request.output_path.parent.mkdir(parents=True, exist_ok=True)
     duration = _media_duration(request.source_path)
-    if not burn_watermark and video_codec(request.source_path) == "h264":
+    browser_ready = video_codec(request.source_path) == "h264"
+    if not burn_watermark and browser_ready:
         _run(build_publish_command(request), max(300, int(duration / 10) + 120), "el partido completo")
         return request.output_path
     timeout = min(21_600, max(600, int(duration * 4) + 300))
-    _run(build_watermark_command(request), timeout, "el partido completo")
+    _run(build_watermark_command(request, fit_1080=not browser_ready), timeout, "el partido completo")
     return request.output_path
