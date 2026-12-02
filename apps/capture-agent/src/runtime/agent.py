@@ -26,7 +26,7 @@ AGENT_VERSION = "0.9.11"
 DETECTOR_MIN_FPS = 2.5
 # How long the main stream may stay that slow before the detector moves to the
 # camera's light secondary stream (the recording always keeps the main one).
-DETECTOR_SLOW_SECONDS = 40.0
+DETECTOR_SLOW_SECONDS = 15.0
 # Reconnections on the secondary stream before giving up on it for the camera.
 DETECTOR_SUBSTREAM_FAILURES = 3
 

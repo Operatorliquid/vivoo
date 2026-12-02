@@ -29,9 +29,9 @@ def test_slow_detector_moves_to_the_light_stream_and_remembers_it(tmp_path: Path
     assert runtime._detector_source() == main
 
     runtime._watch_detector_speed(1.0, now=100.0)
-    runtime._watch_detector_speed(1.1, now=120.0)
+    runtime._watch_detector_speed(1.1, now=110.0)
     assert runtime._detector_source() == main  # not yet: needs a sustained slowdown
-    runtime._watch_detector_speed(0.9, now=141.0)
+    runtime._watch_detector_speed(0.9, now=116.0)
 
     assert runtime._detector_source().endswith("/stream2")
     assert "stream1" in runtime.config.camera.rtsp_url  # the recording keeps the main stream
@@ -44,8 +44,8 @@ def test_brief_slowdowns_do_not_switch(tmp_path: Path) -> None:
     runtime = _runtime(tmp_path)
     runtime._watch_detector_speed(1.0, now=0.0)
     runtime._watch_detector_speed(4.5, now=30.0)
+    runtime._watch_detector_speed(1.0, now=40.0)
     runtime._watch_detector_speed(1.0, now=50.0)
-    runtime._watch_detector_speed(1.0, now=80.0)
     assert runtime._detector_source() == runtime.config.media_rtsp_url
 
 
