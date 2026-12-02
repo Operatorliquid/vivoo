@@ -575,3 +575,6 @@
   color: var(--cv-danger-text, #ffd7d7); background: var(--cv-danger-surface, rgb(220 38 38 / 0.16));
   border: 1px solid var(--cv-danger-border, rgb(220 38 38 / 0.45));
 }
+
+.dialog-form { display: grid; gap: 14px; }
+.dialog-form .dialog-copy { margin: 0; }

@@ -12,6 +12,8 @@ from services.admin_store import admin_store
 from services.detector_presets import detector_settings
 from services.evolution_service import evolution_service
 from services.media_storage import media_storage
+from services.platform_settings import SHARED_WHATSAPP_INSTANCE, platform_settings
+from services.evolution_service import EvolutionServiceError
 from services.store import store
 
 
@@ -67,9 +69,20 @@ def admin_logout(
     account_service.revoke_session(credentials.credentials)
 
 
+def _with_whatsapp(customer: dict) -> dict:
+    owner_id = account_service.customer_owner_id(str(customer.get("id")))
+    try:
+        customer["whatsapp_paused"] = bool(owner_id and platform_settings.whatsapp_paused(owner_id))
+    except Exception:
+        customer["whatsapp_paused"] = False
+    return customer
+
+
 @router.get("/overview")
 def admin_overview(_current_admin: dict[str, str] = Depends(get_current_admin)):
-    return admin_store.overview()
+    overview = admin_store.overview()
+    overview["customers"] = [_with_whatsapp(item) for item in overview.get("customers", [])]
+    return overview
 
 
 @router.get("/customers/{customer_id}")
@@ -77,7 +90,7 @@ def admin_customer(customer_id: str, _current_admin: dict[str, str] = Depends(ge
     customer = admin_store.customer(customer_id)
     if customer is None:
         raise HTTPException(status_code=404, detail="Cliente no encontrado")
-    return customer
+    return _with_whatsapp(customer)
 
 
 @router.post("/customers", status_code=201)
@@ -175,3 +188,86 @@ def update_camera_detector(
         "detector_overrides": camera["detector_overrides"],
         "detector": detector_settings(camera),
     }
+
+
+# -- vivoo's shared WhatsApp number -------------------------------------------
+
+
+class WhatsAppKeyUpdate(BaseModel):
+    key: str = Field(min_length=6, max_length=128)
+
+
+class CustomerWhatsAppUpdate(BaseModel):
+    paused: bool
+
+
+def _admin_whatsapp() -> dict[str, object]:
+    connection = evolution_service.status_instance(SHARED_WHATSAPP_INSTANCE).as_dict()
+    if connection.get("status") == "connected" and not platform_settings.shared_whatsapp_enabled():
+        # From the first successful connection every club sends through it.
+        platform_settings.set_shared_whatsapp_enabled(True)
+    paused = []
+    for customer in admin_store.overview().get("customers", []):
+        owner_id = account_service.customer_owner_id(str(customer.get("id")))
+        if owner_id and platform_settings.whatsapp_paused(owner_id):
+            club = customer.get("club") or {}
+            paused.append({"customer_id": customer.get("id"), "club_name": club.get("name") or customer.get("display_name")})
+    connection.update(
+        shared_enabled=platform_settings.shared_whatsapp_enabled(),
+        key_configured=platform_settings.disconnect_key_configured(),
+        key_updated_at=platform_settings.disconnect_key_updated_at(),
+        paused_clubs=paused,
+    )
+    return connection
+
+
+@router.get("/whatsapp")
+def admin_whatsapp(_current_admin: dict[str, str] = Depends(get_current_admin)):
+    try:
+        return _admin_whatsapp()
+    except EvolutionServiceError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+
+
+@router.post("/whatsapp/connect")
+def admin_whatsapp_connect(_current_admin: dict[str, str] = Depends(get_current_admin)):
+    """Connect vivoo's number: returns the QR to scan from the phone."""
+    try:
+        connection = evolution_service.connect_instance(SHARED_WHATSAPP_INSTANCE).as_dict()
+        if connection.get("status") == "connected":
+            platform_settings.set_shared_whatsapp_enabled(True)
+        status = _admin_whatsapp()
+        status["qr_base64"] = connection.get("qr_base64") or status.get("qr_base64")
+        status["pairing_code"] = connection.get("pairing_code") or status.get("pairing_code")
+        return status
+    except EvolutionServiceError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+
+
+@router.delete("/whatsapp")
+def admin_whatsapp_disconnect(_current_admin: dict[str, str] = Depends(get_current_admin)):
+    """Log vivoo's number out (every club stops sending until it is reconnected)."""
+    try:
+        evolution_service.disconnect_instance(SHARED_WHATSAPP_INSTANCE)
+        return _admin_whatsapp()
+    except EvolutionServiceError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+
+
+@router.put("/whatsapp/key", status_code=204)
+def admin_whatsapp_key(payload: WhatsAppKeyUpdate, _current_admin: dict[str, str] = Depends(get_current_admin)):
+    try:
+        platform_settings.set_disconnect_key(payload.key)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@router.patch("/customers/{customer_id}/whatsapp")
+def admin_customer_whatsapp(
+    customer_id: str,
+    payload: CustomerWhatsAppUpdate,
+    _current_admin: dict[str, str] = Depends(get_current_admin),
+):
+    _, owner_id = _customer_or_404(customer_id)
+    platform_settings.set_whatsapp_paused(owner_id, payload.paused)
+    return {"customer_id": customer_id, "paused": payload.paused}

@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
 from services.evolution_service import EvolutionServiceError, evolution_service
 from services.media_storage import media_storage
+from services.platform_settings import SHARED_WHATSAPP_INSTANCE, platform_settings
 from services.store import store
 
 router = APIRouter(prefix="/owner", tags=["Owner"])
@@ -219,26 +220,70 @@ def update_profile(payload: ProfileUpdate, current_owner: dict[str, str] = Depen
     return store.update_owner_profile(current_owner["owner_id"], payload.model_dump(exclude_unset=True))
 
 
+class WhatsAppPauseRequest(BaseModel):
+    key: str = Field(default="", max_length=128)
+
+
+def _club_whatsapp(owner_id: str) -> dict[str, object]:
+    """WhatsApp as a club sees it: vivoo's shared number (no QR) or, until vivoo
+    connects it, the club's own instance as before."""
+    paused = platform_settings.whatsapp_paused(owner_id)
+    if platform_settings.shared_whatsapp_enabled():
+        connection = evolution_service.status_instance(SHARED_WHATSAPP_INSTANCE).as_dict()
+        connection["qr_base64"] = None
+        connection["pairing_code"] = None
+        connection["mode"] = "shared"
+    else:
+        connection = evolution_service.status(owner_id).as_dict()
+        connection["mode"] = "own"
+    connection["paused"] = paused
+    connection["key_required"] = platform_settings.disconnect_key_configured()
+    return connection
+
+
 @router.get("/whatsapp")
 def whatsapp_status(current_owner: dict[str, str] = Depends(get_current_owner)):
     try:
-        return evolution_service.status(current_owner["owner_id"]).as_dict()
+        return _club_whatsapp(current_owner["owner_id"])
     except EvolutionServiceError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
 
 
 @router.post("/whatsapp/connect")
 def whatsapp_connect(current_owner: dict[str, str] = Depends(get_current_owner)):
+    """Resume WhatsApp for this club (shared number) or connect its own number."""
+    owner_id = current_owner["owner_id"]
     try:
-        return evolution_service.connect(current_owner["owner_id"]).as_dict()
+        platform_settings.set_whatsapp_paused(owner_id, False)
+        if platform_settings.shared_whatsapp_enabled():
+            return _club_whatsapp(owner_id)
+        connection = evolution_service.connect(owner_id).as_dict()
+        connection.update(mode="own", paused=False, key_required=platform_settings.disconnect_key_configured())
+        return connection
     except EvolutionServiceError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
 
 
 @router.delete("/whatsapp", status_code=200)
-def whatsapp_disconnect(current_owner: dict[str, str] = Depends(get_current_owner)):
+def whatsapp_disconnect(
+    payload: WhatsAppPauseRequest | None = None,
+    current_owner: dict[str, str] = Depends(get_current_owner),
+):
+    """Pause this club's WhatsApp deliveries. Requires vivoo's disconnect key."""
+    owner_id = current_owner["owner_id"]
+    if not platform_settings.disconnect_key_configured():
+        raise HTTPException(status_code=409, detail="vivoo todavía no configuró la clave para desconectar WhatsApp")
     try:
-        return evolution_service.disconnect(current_owner["owner_id"]).as_dict()
+        valid = platform_settings.check_disconnect_key((payload.key if payload else ""), owner_id)
+    except PermissionError as error:
+        raise HTTPException(status_code=429, detail=str(error)) from error
+    if not valid:
+        raise HTTPException(status_code=403, detail="Clave incorrecta")
+    platform_settings.set_whatsapp_paused(owner_id, True)
+    try:
+        if not platform_settings.shared_whatsapp_enabled():
+            evolution_service.disconnect(owner_id)
+        return _club_whatsapp(owner_id)
     except EvolutionServiceError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
 

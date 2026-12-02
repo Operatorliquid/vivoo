@@ -22,6 +22,7 @@ from services.detector_presets import (
     validate_overrides,
 )
 from services.evolution_service import owner_instance_name
+from services.platform_settings import SHARED_WHATSAPP_INSTANCE, platform_settings
 
 DEMO_FIELD_ID = UUID("3b4b1c7d-4e0d-4a65-8f71-9c0c9c0e0202")
 DEMO_CLUB_ID = UUID("8f0e2f1a-1b21-4ef0-bd2a-2b1d5e540201")
@@ -1813,8 +1814,8 @@ class LocalStore:
                 "source_storage_key": highlight.source_storage_key,
                 "duration_seconds": highlight.duration_seconds,
                 "output_storage_key": f"highlights/{highlight.id}.mp4",
-                "evolution_instance": owner_instance_name(str(self.profile["id"])),
-                "delivery_recipients": [
+                "evolution_instance": self._whatsapp_instance(),
+                "delivery_recipients": [] if self._whatsapp_paused() else [
                     {
                         "phone_e164": self.players[player_id].phone_e164,
                         "display_name": self.players[player_id].display_name,
@@ -1918,6 +1919,21 @@ class LocalStore:
                 href=f"/library?highlight={highlight.id}",
             )
         self._persist_runtime()
+
+    def _whatsapp_instance(self) -> str:
+        """vivoo's shared number once connected; until then the club's own one."""
+        try:
+            if platform_settings.shared_whatsapp_enabled():
+                return SHARED_WHATSAPP_INSTANCE
+        except Exception:
+            pass
+        return owner_instance_name(str(self.profile["id"]))
+
+    def _whatsapp_paused(self) -> bool:
+        try:
+            return platform_settings.whatsapp_paused(str(self.profile["id"]))
+        except Exception:
+            return False
 
     def _enqueue_recording_fallback(self, recording: RecordingRecord) -> None:
         job_key = f"{FALLBACK_JOB}:{recording.id}"

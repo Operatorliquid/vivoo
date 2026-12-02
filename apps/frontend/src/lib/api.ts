@@ -67,6 +67,7 @@ export type AdminCustomer = {
   id: string;
   display_name: string;
   email: string;
+  whatsapp_paused?: boolean;
   active: boolean;
   created_at: string | null;
   club: null | { id: string; name: string; city: string; logo_data_url: string };
@@ -211,6 +212,17 @@ export type WhatsAppConnection = {
   profile_name: string | null;
   qr_base64: string | null;
   pairing_code: string | null;
+  /** "shared": vivoo's number for every club (managed from the admin panel). */
+  mode?: 'shared' | 'own';
+  /** This club's deliveries are paused (requires vivoo's key). */
+  paused?: boolean;
+  key_required?: boolean;
+};
+export type AdminWhatsApp = WhatsAppConnection & {
+  shared_enabled: boolean;
+  key_configured: boolean;
+  key_updated_at: string | null;
+  paused_clubs: { customer_id: string; club_name: string }[];
 };
 export type OwnerNotification = { id: string; kind: 'camera' | 'highlight' | 'session'; title: string; detail: string; time: string; read: boolean; severity: 'warning' | 'success' | 'info' };
 export type OwnerActivity = {
@@ -592,8 +604,36 @@ export function connectOwnerWhatsApp(token: string) {
   return request<WhatsAppConnection>('/owner/whatsapp/connect', { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
 }
 
-export function disconnectOwnerWhatsApp(token: string) {
-  return request<WhatsAppConnection>('/owner/whatsapp', { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+export function disconnectOwnerWhatsApp(token: string, key = '') {
+  return request<WhatsAppConnection>('/owner/whatsapp', {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ key }),
+  });
+}
+
+export function getAdminWhatsApp(token: string) {
+  return request<AdminWhatsApp>('/admin/whatsapp', { headers: { Authorization: `Bearer ${token}` } });
+}
+
+export function connectAdminWhatsApp(token: string) {
+  return request<AdminWhatsApp>('/admin/whatsapp/connect', { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
+}
+
+export function disconnectAdminWhatsApp(token: string) {
+  return request<AdminWhatsApp>('/admin/whatsapp', { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+}
+
+export function setAdminWhatsAppKey(token: string, key: string) {
+  return request<void>('/admin/whatsapp/key', { method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ key }) });
+}
+
+export function setAdminCustomerWhatsAppPaused(token: string, customerId: string, paused: boolean) {
+  return request<{ customer_id: string; paused: boolean }>(`/admin/customers/${encodeURIComponent(customerId)}/whatsapp`, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ paused }),
+  });
 }
 
 export function getOwnerNotifications(token: string) {

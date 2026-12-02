@@ -1,18 +1,20 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Avatar, Banner, Button, EmptyState, Icon, Skeleton, ThemeToggle, useTheme } from '@courtvision/design-system';
 import { Brand, BrandMark } from '../../components/Brand';
-import { getAdminOverview, setAdminCameraDetectorPreset } from '../../lib/api';
+import { getAdminOverview, setAdminCameraDetectorPreset, setAdminCustomerWhatsAppPaused } from '../../lib/api';
 import type { AdminCustomer, AdminOverview, DetectorPreset, OwnerSession } from '../../lib/api';
 import { DETECTOR_PRESET_LABELS } from '../courts/DetectorSensitivity';
 import { CreateCustomerDialog } from './CreateCustomerDialog';
+import { AdminWhatsAppPage } from './AdminWhatsApp';
 import { CustomerAccessActions } from './CustomerAccessActions';
 
-type AdminSection = 'operation' | 'customers' | 'customer';
+type AdminSection = 'operation' | 'customers' | 'customer' | 'whatsapp';
 
 function routeFromPath(): { section: AdminSection; customerId: string | null } {
   const match = window.location.pathname.match(/^\/admin\/customers\/([^/]+)/);
   if (match) return { section: 'customer', customerId: decodeURIComponent(match[1]) };
   if (window.location.pathname.startsWith('/admin/customers')) return { section: 'customers', customerId: null };
+  if (window.location.pathname.startsWith('/admin/whatsapp')) return { section: 'whatsapp', customerId: null };
   return { section: 'operation', customerId: null };
 }
 
@@ -195,6 +197,24 @@ function CustomerPage({ customer, token, onChanged, onDeleted }: { customer: Adm
           {customer.metrics.highlights_pending} pendientes · {customer.metrics.highlights_failed} fallidos
         </Banner>
       ) : null}
+      <section className="admin-block admin-customer-whatsapp">
+        <header>
+          <div><span className="t-label">WhatsApp</span><h2 className="t-heading">{customer.whatsapp_paused ? 'Envíos pausados' : 'Envíos activos'}</h2></div>
+          <Button
+            variant={customer.whatsapp_paused ? 'primary' : 'secondary'}
+            size="sm"
+            iconBefore={customer.whatsapp_paused ? 'play' : 'stop'}
+            onClick={() => { void setAdminCustomerWhatsAppPaused(token, customer.id, !customer.whatsapp_paused).then(onChanged).catch(onChanged); }}
+          >
+            {customer.whatsapp_paused ? 'Reanudar envíos' : 'Pausar envíos'}
+          </Button>
+        </header>
+        <p className="admin-customer-whatsapp__copy">
+          {customer.whatsapp_paused
+            ? 'Los jugadores de este club no reciben sus highlights por WhatsApp.'
+            : 'Los highlights de este club salen por el número de vivoo.'}
+        </p>
+      </section>
       <CustomerAccessActions customer={customer} token={token} onChanged={onChanged} onDeleted={onDeleted} />
     </div>
   );
@@ -222,7 +242,7 @@ export function AdminConsole({ session, onLogout }: { session: OwnerSession; onL
   }, []);
 
   const customer = route.customerId ? data?.customers.find((item) => item.id === route.customerId) ?? null : null;
-  const title = route.section === 'operation' ? 'Operación' : route.section === 'customers' ? 'Clientes' : 'Cliente';
+  const title = route.section === 'operation' ? 'Operación' : route.section === 'customers' ? 'Clientes' : route.section === 'whatsapp' ? 'WhatsApp' : 'Cliente';
 
   return (
     <div className="console admin-console">
@@ -232,7 +252,8 @@ export function AdminConsole({ session, onLogout }: { session: OwnerSession; onL
         <div className="admin-rail__scope"><BrandMark size={13} /><span>Control central</span></div>
         <nav className="rail-nav" aria-label="Administración">
           <button type="button" className={`rail-nav__item ${route.section === 'operation' ? 'is-active' : ''}`} onClick={() => navigate('/admin')}><Icon name="board" size={18} /><span>Operación</span></button>
-          <button type="button" className={`rail-nav__item ${route.section !== 'operation' ? 'is-active' : ''}`} onClick={() => navigate('/admin/customers')}><Icon name="user" size={18} /><span>Clientes</span>{data?.summary.customers ? <em className="rail-nav__badge">{data.summary.customers}</em> : null}</button>
+          <button type="button" className={`rail-nav__item ${route.section === 'customers' || route.section === 'customer' ? 'is-active' : ''}`} onClick={() => navigate('/admin/customers')}><Icon name="user" size={18} /><span>Clientes</span>{data?.summary.customers ? <em className="rail-nav__badge">{data.summary.customers}</em> : null}</button>
+          <button type="button" className={`rail-nav__item ${route.section === 'whatsapp' ? 'is-active' : ''}`} onClick={() => navigate('/admin/whatsapp')}><Icon name="whatsapp" size={18} /><span>WhatsApp</span></button>
         </nav>
         <div className="rail__foot">
           <div className="rail__account"><Avatar initials={initials(session.user.display_name)} size="sm" /><span className="rail__user"><b>{session.user.display_name}</b><small>{session.user.email}</small></span></div>
@@ -253,13 +274,15 @@ export function AdminConsole({ session, onLogout }: { session: OwnerSession; onL
           {error ? <Banner tone="error" title="No pudimos sincronizar" action={<Button variant="secondary" size="sm" onClick={() => void load()}>Reintentar</Button>}>{error}</Banner> : null}
           {!data && !error ? <div className="admin-loading"><Skeleton h={124} /><Skeleton h={260} /></div> : null}
           {data && route.section === 'operation' ? <OperationPage data={data} /> : null}
+          {route.section === 'whatsapp' ? <AdminWhatsAppPage token={session.access_token} /> : null}
           {data && route.section === 'customers' ? <CustomersPage data={data} token={session.access_token} onCreated={() => void load()} /> : null}
           {data && route.section === 'customer' && customer ? <CustomerPage customer={customer} token={session.access_token} onChanged={() => void load()} onDeleted={() => { navigate('/admin/customers'); void load(); }} /> : null}
           {data && route.section === 'customer' && !customer ? <EmptyState icon="search" title="Cliente no encontrado" action={<Button variant="secondary" size="sm" onClick={() => navigate('/admin/customers')}>Volver a clientes</Button>} /> : null}
         </main>
         <nav className="tab-nav admin-tab-nav" aria-label="Administración">
           <button type="button" className={`tab-nav__item ${route.section === 'operation' ? 'is-active' : ''}`} onClick={() => navigate('/admin')}><Icon name="board" size={20} /><span>Operación</span></button>
-          <button type="button" className={`tab-nav__item ${route.section !== 'operation' ? 'is-active' : ''}`} onClick={() => navigate('/admin/customers')}><Icon name="user" size={20} /><span>Clientes</span></button>
+          <button type="button" className={`tab-nav__item ${route.section === 'customers' || route.section === 'customer' ? 'is-active' : ''}`} onClick={() => navigate('/admin/customers')}><Icon name="user" size={20} /><span>Clientes</span></button>
+          <button type="button" className={`tab-nav__item ${route.section === 'whatsapp' ? 'is-active' : ''}`} onClick={() => navigate('/admin/whatsapp')}><Icon name="whatsapp" size={20} /><span>WhatsApp</span></button>
         </nav>
       </div>
     </div>

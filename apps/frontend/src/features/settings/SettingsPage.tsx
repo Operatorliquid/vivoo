@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Avatar, Button, Icon, SelectField, TextField } from '@courtvision/design-system';
+import { Avatar, Button, Dialog, Icon, SelectField, TextField } from '@courtvision/design-system';
 import { initialsOf } from '../../lib/court';
 import type { OwnerConsole } from '../../app/useOwnerConsole';
 import { connectOwnerWhatsApp, disconnectOwnerWhatsApp, getOwnerWhatsApp } from '../../lib/api';
@@ -63,6 +63,9 @@ function WhatsAppSection({ console: data }: { console: OwnerConsole }) {
   const [connection, setConnection] = useState<WhatsAppConnection | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [keyOpen, setKeyOpen] = useState(false);
+  const [key, setKey] = useState('');
+  const [keyError, setKeyError] = useState('');
 
   const refresh = async () => {
     try {
@@ -76,16 +79,17 @@ function WhatsAppSection({ console: data }: { console: OwnerConsole }) {
 
   useEffect(() => { void refresh(); }, [data.ownerToken]);
   useEffect(() => {
-    if (connection?.status !== 'connecting') return undefined;
+    if (connection?.status !== 'connecting' || connection.mode === 'shared') return undefined;
     const interval = window.setInterval(() => void refresh(), 3000);
     return () => window.clearInterval(interval);
-  }, [connection?.status, data.ownerToken]);
+  }, [connection?.status, connection?.mode, data.ownerToken]);
 
   const connect = async () => {
     setBusy(true);
     setError('');
     try {
       setConnection(await connectOwnerWhatsApp(data.ownerToken));
+      if (connection?.paused) data.announce('success', 'Envíos por WhatsApp reanudados.');
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'No pudimos generar el QR.');
     } finally {
@@ -93,19 +97,29 @@ function WhatsAppSection({ console: data }: { console: OwnerConsole }) {
     }
   };
 
-  const disconnect = async () => {
+  const pause = async () => {
     setBusy(true);
+    setKeyError('');
     try {
-      setConnection(await disconnectOwnerWhatsApp(data.ownerToken));
-      data.announce('success', 'WhatsApp desconectado.');
+      setConnection(await disconnectOwnerWhatsApp(data.ownerToken, key));
+      setKeyOpen(false);
+      setKey('');
+      data.announce('success', shared ? 'Envíos por WhatsApp pausados para este club.' : 'WhatsApp desconectado.');
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'No pudimos desconectar WhatsApp.');
+      setKeyError(reason instanceof Error ? reason.message : 'No pudimos desconectar WhatsApp.');
     } finally {
       setBusy(false);
     }
   };
 
+  const shared = connection?.mode === 'shared';
+  const paused = Boolean(connection?.paused);
   const status = connection?.status ?? 'loading';
+  const label = paused ? 'Pausado'
+    : status === 'connected' ? 'Conectado' : status === 'connecting' ? (shared ? 'Reconectando' : 'Esperando escaneo')
+      : status === 'unavailable' ? 'No disponible' : status === 'loading' ? 'Consultando…' : 'Sin conectar';
+  const statusClass = paused ? 'disconnected' : status;
+
   return (
     <section className="card whatsapp-connect" aria-labelledby="st-whatsapp">
       <header className="card__head">
@@ -113,9 +127,9 @@ function WhatsAppSection({ console: data }: { console: OwnerConsole }) {
           <h2 className="t-heading" id="st-whatsapp">WhatsApp</h2>
           <p>Entrega automática de highlights</p>
         </div>
-        <span className={`whatsapp-connect__status whatsapp-connect__status--${status}`}>
+        <span className={`whatsapp-connect__status whatsapp-connect__status--${statusClass}`}>
           <i aria-hidden="true" />
-          {status === 'connected' ? 'Conectado' : status === 'connecting' ? 'Esperando escaneo' : status === 'unavailable' ? 'No disponible' : status === 'loading' ? 'Consultando…' : 'Sin conectar'}
+          {label}
         </span>
       </header>
 
@@ -123,12 +137,25 @@ function WhatsAppSection({ console: data }: { console: OwnerConsole }) {
         <div className="whatsapp-connect__intro">
           <span className="whatsapp-connect__mark" aria-hidden="true"><Icon name="whatsapp" size={24} /></span>
           <div>
-            <b>{status === 'connected' ? connection?.profile_name || 'Cuenta vinculada' : 'Conectá el WhatsApp del club'}</b>
-            <p>{status === 'connected' ? connection?.phone || 'La cuenta está lista para enviar videos.' : 'Escaneá una vez desde el teléfono que enviará los highlights.'}</p>
+            {shared ? (
+              <>
+                <b>WhatsApp de vivoo</b>
+                <p>
+                  {paused
+                    ? 'Los highlights de este club no se envían por WhatsApp. Siguen disponibles en la biblioteca.'
+                    : `Los highlights se envían desde el número de vivoo${connection?.phone ? ` (${connection.phone})` : ''}. No tenés que configurar nada.`}
+                </p>
+              </>
+            ) : (
+              <>
+                <b>{status === 'connected' ? connection?.profile_name || 'Cuenta vinculada' : 'Conectá el WhatsApp del club'}</b>
+                <p>{status === 'connected' ? connection?.phone || 'La cuenta está lista para enviar videos.' : 'Escaneá una vez desde el teléfono que enviará los highlights.'}</p>
+              </>
+            )}
           </div>
         </div>
 
-        {connection?.qr_base64 && status === 'connecting' ? (
+        {!shared && connection?.qr_base64 && status === 'connecting' ? (
           <div className="whatsapp-connect__pairing">
             <div className="whatsapp-connect__qr">
               <img src={connection.qr_base64} alt="Código QR para vincular WhatsApp" />
@@ -145,16 +172,52 @@ function WhatsAppSection({ console: data }: { console: OwnerConsole }) {
         {error ? <div className="whatsapp-connect__error"><Icon name="warning" size={15} />{error}</div> : null}
 
         <div className="config-actions">
-          {status === 'connected' ? (
-            <Button variant="danger" size="sm" loading={busy} onClick={() => void disconnect()}>Desconectar</Button>
+          {shared ? (
+            paused
+              ? <Button variant="primary" size="sm" iconBefore="play" loading={busy} onClick={() => void connect()}>Reanudar envíos</Button>
+              : <Button variant="danger" size="sm" loading={busy} onClick={() => { setKeyError(''); setKeyOpen(true); }}>Pausar envíos</Button>
+          ) : status === 'connected' ? (
+            <Button variant="danger" size="sm" loading={busy} onClick={() => { setKeyError(''); setKeyOpen(true); }}>Desconectar</Button>
           ) : (
             <Button variant="primary" size="sm" iconBefore="qr" loading={busy} disabled={status === 'unavailable'} onClick={() => void connect()}>
               {status === 'connecting' ? 'Generar otro QR' : 'Conectar WhatsApp'}
             </Button>
           )}
-          {status === 'connecting' ? <Button variant="secondary" size="sm" iconBefore="refresh" onClick={() => void refresh()}>Comprobar</Button> : null}
+          {!shared && status === 'connecting' ? <Button variant="secondary" size="sm" iconBefore="refresh" onClick={() => void refresh()}>Comprobar</Button> : null}
         </div>
       </div>
+
+      <Dialog
+        open={keyOpen}
+        onClose={() => { setKeyOpen(false); setKey(''); }}
+        size="sm"
+        tone="danger"
+        title={shared ? 'Pausar envíos por WhatsApp' : 'Desconectar WhatsApp'}
+        footer={(
+          <>
+            <Button variant="ghost" onClick={() => { setKeyOpen(false); setKey(''); }}>Cancelar</Button>
+            <Button variant="danger" loading={busy} disabled={!key.trim()} onClick={() => void pause()}>
+              {shared ? 'Pausar envíos' : 'Desconectar'}
+            </Button>
+          </>
+        )}
+      >
+        <form className="dialog-form" onSubmit={(event) => { event.preventDefault(); if (key.trim()) void pause(); }}>
+          <p className="dialog-copy">
+            {shared
+              ? 'Los jugadores de este club dejarán de recibir sus highlights por WhatsApp. Para confirmar, ingresá la clave que te dio vivoo.'
+              : 'Para desconectar WhatsApp, ingresá la clave que te dio vivoo.'}
+          </p>
+          <TextField
+            label="Clave de vivoo"
+            type="password"
+            autoComplete="off"
+            value={key}
+            onChange={(event) => setKey(event.target.value)}
+            error={keyError || undefined}
+          />
+        </form>
+      </Dialog>
     </section>
   );
 }

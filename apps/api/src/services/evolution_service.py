@@ -94,7 +94,9 @@ class EvolutionService:
         return self._connection(instance_name, payload)
 
     def status(self, owner_id: str) -> WhatsAppConnection:
-        instance_name = owner_instance_name(owner_id)
+        return self.status_instance(owner_instance_name(owner_id))
+
+    def status_instance(self, instance_name: str) -> WhatsAppConnection:
         if not self.configured:
             return WhatsAppConnection("unavailable", instance_name)
         try:
@@ -135,7 +137,9 @@ class EvolutionService:
             )
 
     def connect(self, owner_id: str) -> WhatsAppConnection:
-        instance_name = owner_instance_name(owner_id)
+        return self.connect_instance(owner_instance_name(owner_id))
+
+    def connect_instance(self, instance_name: str) -> WhatsAppConnection:
         try:
             current = self._status(instance_name)
         except EvolutionServiceError as error:
@@ -169,7 +173,9 @@ class EvolutionService:
         )
 
     def disconnect(self, owner_id: str) -> WhatsAppConnection:
-        instance_name = owner_instance_name(owner_id)
+        return self.disconnect_instance(owner_instance_name(owner_id))
+
+    def disconnect_instance(self, instance_name: str) -> WhatsAppConnection:
         if self.configured:
             try:
                 self._request("DELETE", f"/instance/logout/{instance_name}")
