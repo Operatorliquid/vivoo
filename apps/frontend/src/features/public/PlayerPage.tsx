@@ -105,7 +105,7 @@ export function PlayerPage() {
                       {media.recording_status === 'in_progress'
                         ? 'La cámara está grabando. El partido completo aparecerá acá cuando finalice.'
                         : media.recording_status === 'expired'
-                          ? 'Los partidos completos se conservan durante 48 horas. Tus highlights siguen disponibles.'
+                          ? 'Los partidos completos se conservan durante 7 días. Tus highlights siguen disponibles.'
                           : 'El partido terminó y estamos procesando el archivo para que puedas verlo y descargarlo.'}
                     </p>
                   </div>

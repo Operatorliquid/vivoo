@@ -39,7 +39,7 @@ CAMERA_IDS = {
     "camera-03": UUID("c7e4d36b-3b9a-4d14-9d03-4aa4dbbd0205"),
 }
 MAX_SESSION_DURATION = timedelta(minutes=90)
-FULL_RECORDING_RETENTION = timedelta(days=2)
+FULL_RECORDING_RETENTION = timedelta(days=7)
 PLAYER_ACCESS_TTL = timedelta(hours=max(1, int(os.getenv("PLAYER_ACCESS_TTL_HOURS", "168"))))
 AGENT_HEARTBEAT_TIMEOUT = timedelta(seconds=max(60, int(os.getenv("AGENT_HEARTBEAT_TIMEOUT_SECONDS", "95"))))
 PROCESSING_LEASE_TIMEOUT = timedelta(seconds=max(30, int(os.getenv("PROCESSING_LEASE_TIMEOUT_SECONDS", "120"))))
@@ -1224,7 +1224,7 @@ class LocalStore:
     def resolve_owner_recording_media(self, owner_id: str, recording_id: UUID) -> str:
         _, recording, session = self._owner_recording(owner_id, recording_id)
         if self._full_recording_expired(session):
-            raise HTTPException(status_code=410, detail="Este partido completo venció después de 48 horas")
+            raise HTTPException(status_code=410, detail="Este partido completo venció después de 7 días")
         if recording.status != "available" or not recording.storage_key:
             raise HTTPException(status_code=404, detail="Partido todavía no disponible")
         return recording.storage_key
@@ -1237,7 +1237,7 @@ class LocalStore:
         )
 
     def purge_expired_recordings(self, delete_object, now: datetime | None = None) -> int:
-        """Delete complete-match media after 48 hours while retaining its highlights."""
+        """Delete complete-match media after 7 days while retaining its highlights."""
         current_time = now or datetime.now(timezone.utc)
         deleted = 0
         for session_id, recording in list(self.recordings.items()):
@@ -1254,7 +1254,7 @@ class LocalStore:
             field_id, field_name = self._session_field(session)
             self._activity(
                 f"recording:{recording.id}:expired", "recording", "info", "Partido eliminado automáticamente",
-                f"{field_name} · finalizó su disponibilidad de 48 horas", current_time,
+                f"{field_name} · finalizó su disponibilidad de 7 días", current_time,
                 field_id=field_id, session_id=session.id,
             )
             deleted += 1
@@ -1529,7 +1529,7 @@ class LocalStore:
             raise HTTPException(status_code=404, detail="Partido no encontrado")
         if highlight_id is None:
             if self._full_recording_expired(session):
-                raise HTTPException(status_code=410, detail="Este partido completo venció después de 48 horas")
+                raise HTTPException(status_code=410, detail="Este partido completo venció después de 7 días")
             recording = self.recordings.get(session.id)
             if recording is None or recording.status != "available":
                 raise HTTPException(status_code=404, detail="Partido completo todavía no disponible")
