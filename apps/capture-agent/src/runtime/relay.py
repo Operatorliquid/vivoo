@@ -86,7 +86,14 @@ def sync_relay_sources(desired: dict[str, str], api_root: str = API_ROOT) -> Non
         if existing.get(name) == source:
             continue
         encoded_name = quote(name, safe="")
-        payload = {"source": source, "sourceOnDemand": True, "sourceOnDemandCloseAfter": "30s"}
+        payload = {
+            "source": source,
+            "sourceOnDemand": True,
+            "sourceOnDemandCloseAfter": "30s",
+            # Pull over TCP: with "automatic" MediaMTX starts with UDP, and over
+            # Wi-Fi a 4K stream loses packets that show up as grey/pink smears.
+            "rtspTransport": "tcp",
+        }
         if name in existing:
             _request_json(f"{api_root}/config/paths/patch/{encoded_name}", method="PATCH", payload=payload)
         else:

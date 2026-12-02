@@ -15,6 +15,9 @@ hls: false
 webrtc: false
 srt: false
 pathDefaults:
+  # Pull cameras over TCP. UDP over Wi-Fi drops packets of 4K frames and the
+  # recording shows grey or pink smears until the next keyframe.
+  rtspTransport: tcp
   sourceOnDemand: true
   sourceOnDemandStartTimeout: 15s
   sourceOnDemandCloseAfter: 30s
