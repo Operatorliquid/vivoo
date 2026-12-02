@@ -12,7 +12,9 @@ DEMO_EMAIL = "owner@courtvision.local"
 DEMO_PASSWORD = "courtvision-demo"
 DEMO_OWNER_ID = "8f0e2f1a-1b21-4ef0-bd2a-2b1d5e540201"
 AGENT_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 30
-OWNER_MEDIA_TICKET_TTL_SECONDS = 60 * 60
+# Long enough for a club TV that keeps the library open all evening; the
+# dashboard swaps in a fresh ticket before this one runs out.
+OWNER_MEDIA_TICKET_TTL_SECONDS = 6 * 60 * 60
 _revoked_agent_tokens: set[str] = set()
 
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { OwnerHighlight } from '../lib/api';
-import { mergeOwnerHighlights } from './useOwnerConsole';
+import { mediaTicketExpiresSoon, mergeOwnerHighlights } from './useOwnerConsole';
 
 const highlight = (overrides: Partial<OwnerHighlight> = {}): OwnerHighlight => ({
   id: 'highlight-1',
@@ -42,5 +42,27 @@ describe('mergeOwnerHighlights', () => {
     expect(merged).not.toBe(current);
     expect(merged[0].status).toBe('available');
     expect(merged[0].media_path).toContain('ticket=first');
+  });
+});
+
+const ticketPath = (exp: number) => {
+  const payload = btoa(JSON.stringify({ exp, highlight_id: 'highlight-1' })).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
+  return `/owner/highlights/highlight-1/media?ticket=media.${payload}.signature`;
+};
+
+describe('media ticket rotation', () => {
+  it('detects tickets that are about to expire', () => {
+    expect(mediaTicketExpiresSoon(ticketPath(1_000 + 60), 1_000)).toBe(true);
+    expect(mediaTicketExpiresSoon(ticketPath(1_000 + 3_600), 1_000)).toBe(false);
+    expect(mediaTicketExpiresSoon('/media?ticket=first', 1_000)).toBe(false);
+  });
+
+  it('swaps in the fresh URL before the kept ticket expires', () => {
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const stale = ticketPath(nowSeconds + 30);
+    const fresh = ticketPath(nowSeconds + 6 * 3600);
+    const current = [highlight({ media_path: stale, download_path: `${stale}&download=1` })];
+    const merged = mergeOwnerHighlights(current, [highlight({ media_path: fresh, download_path: `${fresh}&download=1` })]);
+    expect(merged[0].media_path).toBe(fresh);
   });
 });

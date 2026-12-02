@@ -91,3 +91,35 @@ def test_highlights_keep_the_camera_resolution(tmp_path: Path) -> None:
     small = assemble_highlight(_Clip(_source(tmp_path / "small.mp4", "1280x720", "libx264"), tmp_path / "small-out.mp4", 0, 2, WATERMARK))
     assert (_stream(big)["width"], _stream(big)["height"]) == ("3840", "2160")
     assert (_stream(small)["width"], _stream(small)["height"]) == ("1280", "720")
+
+
+def test_known_mark_width_scales_the_mark_once(tmp_path: Path) -> None:
+    watermark = tmp_path / "vivoo.png"
+    watermark.write_bytes(b"png")
+    command = build_ffmpeg_command(ClipRequest(Path("source.mp4"), Path("out.mp4"), 0, 30, watermark, 690))
+    graph = command[command.index("-filter_complex") + 1]
+    assert "scale=690:-2" in graph
+    assert "scale2ref" not in graph
+    assert "-loop" not in command
+    assert command[command.index("-t") + 1] == "30"
+    assert command[command.index("-preset") + 1] == "veryfast"
+
+
+def test_mark_width_follows_the_output_size() -> None:
+    from clipping.highlight_processor import mark_width_for
+
+    assert mark_width_for(3840, 2160) == 690
+    assert mark_width_for(3840, 2160, fit_1080=True) == 344
+    assert mark_width_for(1280, 720) == 230
+
+
+@needs_ffmpeg
+def test_4k_highlight_keeps_resolution_and_duration(tmp_path: Path) -> None:
+    source = _source(tmp_path / "big.mp4", "3840x2160", "libx264", seconds=4)
+    output = assemble_highlight(_Clip(source, tmp_path / "out.mp4", 1, 2, WATERMARK))
+    assert (_stream(output)["width"], _stream(output)["height"]) == ("3840", "2160")
+    duration = float(subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", str(output)],
+        check=True, capture_output=True, text=True,
+    ).stdout)
+    assert 1.5 <= duration <= 2.6

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 
@@ -12,6 +12,9 @@ class ClipRequest:
     start_offset_seconds: int
     duration_seconds: int
     watermark_path: Path | None = None
+    # Width in pixels of the burned mark. When known, the mark is scaled once
+    # instead of on every frame, which is what makes 4K highlights affordable.
+    watermark_width: int | None = None
 
 
 @dataclass(frozen=True)
@@ -33,9 +36,38 @@ WATERMARK_FILTER = (
 )
 
 
-def _watermark_args(watermark_path: Path, duration_seconds: int | None = None, fit_1080: bool = False) -> list[str]:
+# x264 "veryfast" keeps 4K highlights at roughly 2x real time on the 2-vCPU
+# server; CRF 23 matches what the cameras deliver without inflating files.
+ENCODE_ARGS = [
+    "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+    "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
+]
+
+
+def _watermark_args(
+    watermark_path: Path,
+    duration_seconds: int | None = None,
+    fit_1080: bool = False,
+    mark_width: int | None = None,
+) -> list[str]:
     if not watermark_path.is_file():
         raise FileNotFoundError(f"Marca de agua no encontrada: {watermark_path}")
+    if mark_width:
+        # Fast path: one still image scaled a single time; overlay repeats it
+        # for the whole clip. Measured on the server with a 4K clip this cuts
+        # a third of the processing time compared to scale2ref.
+        source = f"[0:v]{FIT_1080}[src];" if fit_1080 else ""
+        base = "[src]" if fit_1080 else "[0:v]"
+        args = ["-i", str(watermark_path)]
+        filter_graph = (
+            f"{source}[1:v]scale={int(mark_width)}:-2,format=rgba,colorchannelmixer=aa=0.82[wm];"
+            f"{base}[wm]overlay=x=W-w-W*0.025:y=H-h-H*0.035:format=yuv420[v]"
+        )
+        args.extend(["-filter_complex", filter_graph, "-map", "[v]", "-map", "0:a?"])
+        if duration_seconds is not None:
+            args.extend(["-t", str(duration_seconds)])
+        args.extend(ENCODE_ARGS)
+        return args
     args = [
         "-loop", "1", "-framerate", "1", "-i", str(watermark_path),
     ]
@@ -45,11 +77,18 @@ def _watermark_args(watermark_path: Path, duration_seconds: int | None = None, f
         "-filter_complex", f"[0:v]{FIT_1080}[src];" + WATERMARK_FILTER.replace("[mark][0:v]", "[mark][src]", 1)
         if fit_1080 else WATERMARK_FILTER,
         "-map", "[v]", "-map", "0:a?",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
-        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
-        "-shortest", "-movflags", "+faststart",
+        *ENCODE_ARGS,
+        "-shortest",
     ])
     return args
+
+
+def mark_width_for(width: int, height: int, fit_1080: bool = False) -> int:
+    """Mark width (18% of the output width, even) for a source of ``width``x``height``."""
+    if fit_1080:
+        factor = min(1.0, 1920 / max(width, 1), 1920 / max(height, 1))
+        width = int(width * factor)
+    return max(2, int(width * 0.18) // 2 * 2)
 
 
 def build_ffmpeg_command(request: ClipRequest) -> list[str]:
@@ -69,7 +108,9 @@ def build_ffmpeg_command(request: ClipRequest) -> list[str]:
         str(request.source_path),
     ]
     if request.watermark_path is not None:
-        command.extend(_watermark_args(request.watermark_path, request.duration_seconds))
+        command.extend(_watermark_args(
+            request.watermark_path, request.duration_seconds, mark_width=request.watermark_width,
+        ))
     else:
         command.extend([
             "-t", str(request.duration_seconds),
@@ -92,13 +133,15 @@ def build_publish_command(request: WatermarkRequest) -> list[str]:
     ]
 
 
-def build_watermark_command(request: WatermarkRequest, fit_1080: bool = False) -> list[str]:
+def build_watermark_command(
+    request: WatermarkRequest, fit_1080: bool = False, mark_width: int | None = None,
+) -> list[str]:
     if request.source_path.resolve() == request.output_path.resolve():
         raise ValueError("La salida marcada debe ser distinta del archivo fuente")
     return [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
         "-i", str(request.source_path),
-        *_watermark_args(request.watermark_path, fit_1080=fit_1080),
+        *_watermark_args(request.watermark_path, fit_1080=fit_1080, mark_width=mark_width),
         str(request.output_path),
     ]
 
@@ -118,6 +161,24 @@ def video_codec(path: Path) -> str:
     codec = values.get("codec_name", "")
     # Every browser plays 8-bit H.264; 10-bit or H.265 must be converted.
     return codec if values.get("pix_fmt", "yuv420p") in {"yuv420p", "yuvj420p"} else f"{codec}/{values.get('pix_fmt')}"
+
+
+def video_size(path: Path) -> tuple[int, int] | None:
+    try:
+        probe = subprocess.run(
+            [
+                "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+                "-of", "csv=p=0:s=x", str(path),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        width, height = probe.stdout.strip().splitlines()[0].split("x")[:2]
+        return int(width), int(height)
+    except (subprocess.SubprocessError, ValueError, IndexError, OSError):
+        return None
 
 
 def _media_duration(path: Path) -> float:
@@ -146,7 +207,12 @@ def _run(command: list[str], timeout: int, label: str) -> None:
 
 def assemble_highlight(request: ClipRequest) -> Path:
     request.output_path.parent.mkdir(parents=True, exist_ok=True)
-    _run(build_ffmpeg_command(request), max(120, request.duration_seconds * 4), "el highlight")
+    if request.watermark_path is not None and request.watermark_width is None:
+        size = video_size(request.source_path)
+        if size is not None:
+            request = replace(request, watermark_width=mark_width_for(*size))
+    # 4K re-encoding runs near 2x real time on the server; leave ample margin.
+    _run(build_ffmpeg_command(request), max(240, request.duration_seconds * 10), "el highlight")
     return request.output_path
 
 
@@ -164,5 +230,12 @@ def watermark_recording(request: WatermarkRequest, burn_watermark: bool = False)
         _run(build_publish_command(request), max(300, int(duration / 10) + 120), "el partido completo")
         return request.output_path
     timeout = min(21_600, max(600, int(duration * 4) + 300))
-    _run(build_watermark_command(request, fit_1080=not browser_ready), timeout, "el partido completo")
+    fit_1080 = not browser_ready
+    size = video_size(request.source_path)
+    mark_width = mark_width_for(*size, fit_1080=fit_1080) if size else None
+    _run(
+        build_watermark_command(request, fit_1080=fit_1080, mark_width=mark_width),
+        timeout,
+        "el partido completo",
+    )
     return request.output_path

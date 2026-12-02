@@ -33,6 +33,27 @@ const message = (error: unknown, fallback: string) => (error instanceof Error ? 
  * unchanged highlight would therefore replace the video `src` and make the
  * browser restart playback every three seconds.
  */
+/** Seconds of validity a media ticket must keep before we swap in the fresh one. */
+const TICKET_REFRESH_MARGIN_SECONDS = 10 * 60;
+
+/**
+ * The library polls every few seconds and the server signs a new ticket each
+ * time. Keeping the first URL avoids reloading every video on every poll, but
+ * it must be replaced before it expires or the videos stop loading.
+ */
+export function mediaTicketExpiresSoon(path: string | null | undefined, nowSeconds = Date.now() / 1000): boolean {
+  if (!path) return false;
+  const match = /[?&]ticket=media\.([A-Za-z0-9_-]+)\./.exec(path);
+  if (!match) return false;
+  try {
+    const base64 = match[1].replace(/-/g, '+').replace(/_/g, '/');
+    const payload = JSON.parse(atob(base64 + '='.repeat((4 - (base64.length % 4)) % 4))) as { exp?: number };
+    return typeof payload.exp === 'number' && payload.exp - nowSeconds < TICKET_REFRESH_MARGIN_SECONDS;
+  } catch {
+    return false;
+  }
+}
+
 export function mergeOwnerHighlights(current: OwnerHighlight[], incoming: OwnerHighlight[]): OwnerHighlight[] {
   const currentById = new Map(current.map((item) => [item.id, item]));
   let changed = current.length !== incoming.length;
@@ -57,9 +78,9 @@ export function mergeOwnerHighlights(current: OwnerHighlight[], incoming: OwnerH
       && previous.players.length === next.players.length
       && previous.players.every((player, index) => player === next.players[index])
     );
-    if (sameContent) return previous;
+    if (sameContent && !mediaTicketExpiresSoon(previous.media_path)) return previous;
     changed = true;
-    if (previous.status === next.status && previous.media_path) {
+    if (previous.status === next.status && previous.media_path && !mediaTicketExpiresSoon(previous.media_path)) {
       return { ...next, media_path: previous.media_path, download_path: previous.download_path };
     }
     return next;
@@ -86,9 +107,9 @@ export function mergeOwnerRecordings(current: OwnerLibraryRecording[], incoming:
       && previous.players.length === next.players.length
       && previous.players.every((player, index) => player === next.players[index])
     );
-    if (sameContent) return previous;
+    if (sameContent && !mediaTicketExpiresSoon(previous.media_path)) return previous;
     changed = true;
-    if (previous.status === next.status && previous.media_path) {
+    if (previous.status === next.status && previous.media_path && !mediaTicketExpiresSoon(previous.media_path)) {
       return { ...next, media_path: previous.media_path, download_path: previous.download_path };
     }
     return next;
