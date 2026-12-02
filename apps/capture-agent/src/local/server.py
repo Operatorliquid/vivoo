@@ -20,7 +20,8 @@ def serve_local_agent(runtime: MultiCameraSupervisor, host: str = "127.0.0.1", p
             self.send_header("Content-Type", content_type)
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Private-Network", "true")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Range")
+            self.send_header("Access-Control-Expose-Headers", "Content-Range, Content-Length, Accept-Ranges")
             self.send_header("Access-Control-Allow-Methods", "GET,POST,PATCH,DELETE,OPTIONS")
 
         def _json(self, value: Any, status: int = 200) -> None:
@@ -36,6 +37,50 @@ def serve_local_agent(runtime: MultiCameraSupervisor, host: str = "127.0.0.1", p
             if not isinstance(value, dict):
                 raise ValueError("El payload debe ser un objeto")
             return value
+
+        def _send_file(self, path: Path, content_type: str) -> None:
+            """Serve a file with HTTP range support so the video can be scrubbed."""
+            size = path.stat().st_size
+            start, end = 0, size - 1
+            status = 200
+            requested = self.headers.get("Range", "")
+            if requested.startswith("bytes="):
+                first, _, last = requested[len("bytes="):].split(",")[0].strip().partition("-")
+                try:
+                    if first:
+                        start = int(first)
+                        end = min(int(last), size - 1) if last else size - 1
+                    elif last:
+                        start = max(0, size - int(last))
+                except ValueError:
+                    start, end = 0, size - 1
+                if start >= size or start > end:
+                    self._headers(416, content_type)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                status = 206
+            length = end - start + 1
+            self._headers(status, content_type)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(length))
+            self.send_header("Cache-Control", "no-store")
+            if status == 206:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.end_headers()
+            try:
+                with path.open("rb") as handle:
+                    handle.seek(start)
+                    remaining = length
+                    while remaining > 0:
+                        chunk = handle.read(min(1024 * 1024, remaining))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        remaining -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                return
 
         def do_OPTIONS(self) -> None:  # noqa: N802
             self._headers(204)
@@ -88,6 +133,24 @@ def serve_local_agent(runtime: MultiCameraSupervisor, host: str = "127.0.0.1", p
                         "max_arm_asymmetry_ratio": selected_runtime.config.pose_max_arm_asymmetry_ratio,
                     },
                 })
+                return
+            if path == "/v1/replays":
+                try:
+                    self._json({"replays": selected(camera_id).replays.list()})
+                except ValueError as error:
+                    self._json({"error": str(error)}, 404)
+                return
+            if path.startswith("/v1/replays/") and path.endswith(".mp4"):
+                session_id = path[len("/v1/replays/"):-len(".mp4")]
+                try:
+                    replay = selected(camera_id).replays.path_for(session_id)
+                except ValueError as error:
+                    self._json({"error": str(error)}, 404)
+                    return
+                if replay is None:
+                    self._json({"error": "Repetición no disponible en este equipo"}, 404)
+                    return
+                self._send_file(replay, "video/mp4")
                 return
             if path == "/v1/preview.mjpeg":
                 mode = parse_qs(urlsplit(self.path).query).get("mode", ["preview"])[0]

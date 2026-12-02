@@ -67,6 +67,16 @@ valida la firma profunda y recién entonces copia los artefactos a `dist/`.
 
 ## Actualizaciones automáticas
 
+Desde 0.9.8 el instalador de Windows es de un clic y por usuario (no pide
+permisos de administrador), y las actualizaciones se instalan en modo
+silencioso: nadie tiene que aceptar nada en la PC del club. Antes de reemplazar
+archivos se detienen el agente, FFmpeg y MediaMTX (incluidos los procesos
+nietos que antes quedaban bloqueando la instalación) y se pausa la tarea de
+inicio protegido. Si una versión no logra instalarse dos veces en 24 horas,
+vivoo sigue funcionando con la versión actual en lugar de cerrarse en cada
+inicio, y la instala al salir.
+
+
 vivoo consulta el canal HTTPS de GitHub Releases al iniciar y cada seis horas.
 Si no tiene conexión, reintenta con backoff desde los 15 minutos. Descarga la
 nueva versión en segundo plano y la instala automáticamente cuando ninguna

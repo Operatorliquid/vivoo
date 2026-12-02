@@ -185,11 +185,37 @@ function startService(name) {
   }
 }
 
+function killProcessTree(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  if (process.platform === 'win32' && child.pid) {
+    // child.kill() only ends the direct process. FFmpeg and MediaMTX run as
+    // grandchildren and kept files inside the installation locked, so the
+    // updater could not replace them.
+    spawnSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 15_000 });
+    return;
+  }
+  child.kill();
+}
+
+function stopRuntimeProcesses() {
+  // Processes left by an earlier vivoo (for example after a crash) are not
+  // children of this instance; stop anything executing from our runtime folder.
+  if (process.platform !== 'win32' || !app.isPackaged) return;
+  const script = [
+    '$root = $env:VIVOO_RUNTIME_ROOT.TrimEnd(\'\\\') + \'\\\'',
+    'Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
+  ].join('; ');
+  spawnSync('powershell.exe', [
+    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64'),
+  ], { env: { ...process.env, VIVOO_RUNTIME_ROOT: runtimeRoot() }, windowsHide: true, timeout: 20_000 });
+}
+
 function stopServices() {
   quitting = true;
   for (const [name, child] of managed) {
     log(`Deteniendo ${name}`);
-    if (!child.killed) child.kill();
+    killProcessTree(child);
   }
   managed.clear();
   dashboardProxy?.close();
@@ -213,7 +239,7 @@ async function ensureLocalRuntime() {
     const age = Date.now() - (serviceStartedAt.get('agent') || 0);
     if (child && age > 45_000) {
       log('Watchdog: agente sin respuesta; reiniciando');
-      child.kill();
+      killProcessTree(child);
     } else if (!child) {
       ensureService('agent');
     }
@@ -289,6 +315,23 @@ async function migrateLegacyCameraServices() {
   await new Promise((resolve) => setTimeout(resolve, 1200));
 }
 
+function updateStatePath() {
+  return path.join(dataRoot(), 'update-state.json');
+}
+
+// A failed installation used to close vivoo on every start, leaving the club
+// without capture. Each version gets a bounded number of attempts per day.
+function registerInstallAttempt(version, now = Date.now()) {
+  let state = {};
+  try { state = JSON.parse(fs.readFileSync(updateStatePath(), 'utf8')); } catch { state = {}; }
+  const sameVersion = state.version === version && now - (state.firstAttemptAt || 0) < 24 * 60 * 60 * 1000;
+  const attempts = sameVersion ? (state.attempts || 0) : 0;
+  if (attempts >= 2) return false;
+  const next = { version, attempts: attempts + 1, firstAttemptAt: sameVersion ? state.firstAttemptAt : now };
+  try { fs.writeFileSync(updateStatePath(), JSON.stringify(next), { mode: 0o600 }); } catch (error) { log(`No se pudo guardar el estado de actualización: ${error.message}`); }
+  return true;
+}
+
 function startAutomaticUpdates() {
   if (!app.isPackaged) return;
   const { autoUpdater } = require('electron-updater');
@@ -299,6 +342,7 @@ function startAutomaticUpdates() {
   autoUpdater.setFeedURL(updateFeed);
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.logger = { info: (m) => log(`Updater: ${m}`), warn: (m) => log(`Updater: ${m}`), error: (m) => log(`Updater: ${m}`), debug: () => {} };
   log(`Canal de actualización: ${explicitUpdateUrl || 'GitHub Releases'}`);
   autoUpdater.on('error', (error) => log(`Actualización: ${error.message}`));
   autoUpdater.on('update-available', (info) => log(`Actualización ${info.version} disponible`));
@@ -317,8 +361,17 @@ function startAutomaticUpdates() {
           void installWhenSafe();
           return;
         }
-        log(`Instalando actualización ${info.version}`);
-        autoUpdater.quitAndInstall(false, true);
+        if (!registerInstallAttempt(info.version)) {
+          log(`Actualización ${info.version}: la instalación ya falló varias veces; vivoo sigue funcionando y la reintentará más tarde`);
+          return;
+        }
+        log(`Instalando actualización ${info.version} en modo silencioso`);
+        quitting = true;
+        stopServices();
+        stopRuntimeProcesses();
+        // Silent: the club computer has nobody to click through an installer.
+        // Force-run: vivoo starts again by itself once the new version is in place.
+        autoUpdater.quitAndInstall(true, true);
       }, 5_000);
     };
     void installWhenSafe();
@@ -476,6 +529,7 @@ if (!app.requestSingleInstanceLock()) {
     fs.mkdirSync(logsDirectory, { recursive: true, mode: 0o700 });
     logPath = path.join(logsDirectory, 'desktop.log');
     configureStartup();
+    log(`vivoo ${app.getVersion()} iniciado`);
     powerBlockerId = powerSaveBlocker.start('prevent-app-suspension');
     log(`Protección contra suspensión activa (${powerBlockerId})`);
     createTray();

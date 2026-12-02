@@ -81,5 +81,5 @@ def test_recording_upload_recovers_after_network_outage_and_agent_restart(tmp_pa
     restarted.api = ReconnectedApi()
     assert restarted.flush_media_outbox() is True
     assert restarted.outbox.pending_media_count() == 0
-    assert not source.exists()
+    assert source.exists()  # kept on the club computer for instant replay
     assert restarted.state.snapshot()["last_uploaded_recording"] == "sessions/session-offline/recording/checksum"

@@ -27,6 +27,7 @@ def build_worker() -> HighlightWorker:
             "EVOLUTION_MEDIA_BASE_URL",
             os.getenv("PUBLIC_MEDIA_BASE_URL", "http://127.0.0.1:8000"),
         ),
+        burn_recording_watermark=os.getenv("RECORDING_BURN_WATERMARK", "false").strip().lower() in {"1", "true", "yes"},
         media_repository=MediaRepository(
             media_root,
             os.getenv("AWS_S3_MEDIA_BUCKET", ""),

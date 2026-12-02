@@ -3,11 +3,19 @@ import { Button, Dialog, EmptyState, Icon, MenuItem, OverflowMenu, Segmented, St
 import type { CaptureState } from '@courtvision/design-system';
 import type { OwnerConsole } from '../../app/useOwnerConsole';
 import { goToSection } from '../../app/routes';
-import { publicMediaUrl } from '../../lib/api';
+import { getDesktopRuntime, publicMediaUrl } from '../../lib/api';
+import { ReplayOverlay } from '../replay/ReplayOverlay';
+import { useLocalReplays } from '../replay/useLocalReplays';
 import type { OwnerHighlight, OwnerLibraryRecording } from '../../lib/api';
 
 type Filter = 'all' | 'recording' | 'highlight';
-type LibraryItem = (OwnerHighlight & { kind: 'highlight' }) | (OwnerLibraryRecording & { kind: 'recording' });
+type LibraryItem = ((OwnerHighlight & { kind: 'highlight' }) | (OwnerLibraryRecording & { kind: 'recording' })) & {
+  /** Served by the vivoo app at the club: playable the moment the match ends. */
+  local_url?: string;
+  local_only?: boolean;
+};
+
+const sourceOf = (item: LibraryItem) => item.local_url ?? (item.media_path ? publicMediaUrl(item.media_path) : null);
 
 const STATUS: Record<LibraryItem['status'], { state: CaptureState; label: string }> = {
   available: { state: 'live', label: 'Listo' },
@@ -48,10 +56,45 @@ export function LibraryPage({ console: data }: { console: OwnerConsole }) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [deleteTargets, setDeleteTargets] = useState<LibraryItem[]>([]);
   const [deleting, setDeleting] = useState(false);
+  const [desktopAvailable, setDesktopAvailable] = useState(false);
+  const [tvReplay, setTvReplay] = useState<LibraryItem | null>(null);
+  useEffect(() => { void getDesktopRuntime().then((runtime) => setDesktopAvailable(Boolean(runtime))); }, []);
+  const localReplays = useLocalReplays(data.cameras, desktopAvailable);
   const moments = useMemo<LibraryItem[]>(() => [
-    ...data.recordings.map((recording) => ({ ...recording, kind: 'recording' as const })),
+    ...localReplays
+      .filter((replay) => !data.recordings.some((recording) => recording.session_id === replay.session_id))
+      .map((replay): LibraryItem => {
+        const field = data.fields.find((item) => item.id === replay.field_id);
+        return {
+          kind: 'recording',
+          id: `local-${replay.session_id}`,
+          display_id: 'En este equipo',
+          title: 'Partido completo',
+          field_id: replay.field_id,
+          field_name: field?.name ?? 'Cancha',
+          session_id: replay.session_id,
+          session_code: replay.session_id.slice(0, 6).toUpperCase(),
+          session_started_at: replay.finished_at,
+          players: [],
+          occurred_at: replay.finished_at,
+          ended_at: replay.finished_at,
+          expires_at: null,
+          duration_seconds: 0,
+          status: 'available',
+          media_path: null,
+          download_path: null,
+          local_url: replay.url,
+          local_only: true,
+        };
+      }),
+    ...data.recordings.map((recording) => {
+      const local = localReplays.find((replay) => replay.session_id === recording.session_id);
+      return local
+        ? { ...recording, kind: 'recording' as const, status: 'available' as const, local_url: local.url }
+        : { ...recording, kind: 'recording' as const };
+    }),
     ...data.highlights.map((highlight) => ({ ...highlight, kind: 'highlight' as const })),
-  ].sort((left, right) => new Date(right.occurred_at).getTime() - new Date(left.occurred_at).getTime()), [data.highlights, data.recordings]);
+  ].sort((left, right) => new Date(right.occurred_at).getTime() - new Date(left.occurred_at).getTime()), [data.highlights, data.recordings, data.fields, localReplays]);
   useEffect(() => {
     const highlightId = new URLSearchParams(window.location.search).get('highlight');
     const recordingId = new URLSearchParams(window.location.search).get('recording');
@@ -216,9 +259,9 @@ export function LibraryPage({ console: data }: { console: OwnerConsole }) {
             <ul className="library-grid">
               {visible.map((moment) => {
                 const status = STATUS[moment.status];
-                const canPlay = Boolean(moment.media_path && moment.status === 'available');
+                const canPlay = Boolean(sourceOf(moment) && moment.status === 'available');
                 const isSelected = selectedIds.has(moment.id);
-                const canSelect = moment.status !== 'processing';
+                const canSelect = moment.status !== 'processing' && !moment.local_only;
                 return (
                   <li key={`${moment.kind}-${moment.id}`} className={`library-clip library-clip--${moment.status} library-clip--${moment.kind} ${selecting && canSelect ? 'is-selectable' : ''} ${isSelected ? 'is-selected' : ''}`}>
                     {selecting && canSelect ? (
@@ -239,12 +282,12 @@ export function LibraryPage({ console: data }: { console: OwnerConsole }) {
                       onClick={() => setActive(moment)}
                       aria-label={canPlay ? `Reproducir ${moment.title} de ${moment.field_name}` : `${moment.title} ${status.label}`}
                     >
-                      {moment.media_path ? (
+                      {sourceOf(moment) ? (
                         <video
                           muted
                           playsInline
                           preload="metadata"
-                          src={publicMediaUrl(moment.media_path)}
+                          src={sourceOf(moment) ?? undefined}
                           onLoadedMetadata={(event) => {
                             const video = event.currentTarget;
                             if (Number.isFinite(video.duration) && video.duration > 0) video.currentTime = Math.min(0.5, video.duration / 3);
@@ -256,11 +299,11 @@ export function LibraryPage({ console: data }: { console: OwnerConsole }) {
                         </span>
                       )}
                       <span className="library-clip__index" aria-hidden="true">{moment.kind === 'recording' ? 'PARTIDO' : 'HIGHLIGHT'}</span>
-                      <span className="library-clip__duration">{durationLabel(moment.duration_seconds)}</span>
+                      {moment.local_only ? null : <span className="library-clip__duration">{durationLabel(moment.duration_seconds)}</span>}
                       {canPlay ? <span className="library-clip__play" aria-hidden="true"><Icon name="play" size={16} /></span> : null}
                     </button>
 
-                    {moment.status !== 'processing' && !selecting ? (
+                    {moment.status !== 'processing' && !selecting && !moment.local_only ? (
                       <OverflowMenu
                         className="library-clip__overflow"
                         label={`Acciones para el video de ${moment.field_name}`}
@@ -331,7 +374,10 @@ export function LibraryPage({ console: data }: { console: OwnerConsole }) {
         size="lg"
         footer={active ? (
           <>
-            {active.status !== 'processing' ? <Button variant="danger" size="sm" iconBefore="trash" onClick={() => requestDelete(active)}>Eliminar video</Button> : null}
+            {active.status !== 'processing' && !active.local_only ? <Button variant="danger" size="sm" iconBefore="trash" onClick={() => requestDelete(active)}>Eliminar video</Button> : null}
+            {active.kind === 'recording' && sourceOf(active) ? (
+              <Button variant="secondary" size="sm" iconBefore="play" onClick={() => { setTvReplay(active); setActive(null); }}>Pantalla completa</Button>
+            ) : null}
             {active.download_path ? (
               <a className="cv-btn cv-btn--secondary cv-btn--sm library-player__download" href={publicMediaUrl(active.download_path)} download>
                 <Icon name="arrowRight" size={14} /><span>Descargar video</span>
@@ -340,12 +386,16 @@ export function LibraryPage({ console: data }: { console: OwnerConsole }) {
           </>
         ) : undefined}
       >
-        {active?.media_path ? (
+        {active && sourceOf(active) ? (
           <div className="library-player">
-            <video controls autoPlay playsInline preload="auto" src={publicMediaUrl(active.media_path)} />
+            <div className="video-frame">
+              <video controls autoPlay playsInline preload="auto" src={sourceOf(active) ?? undefined} />
+              {active.kind === 'recording' ? <img className="video-mark" src="/vivoo-logo.svg" alt="" aria-hidden="true" /> : null}
+            </div>
             <dl className="library-player__meta">
-              <div><dt>{active.kind === 'recording' ? 'Duración' : 'Momento'}</dt><dd>{momentDate.format(new Date(active.occurred_at))} · {durationLabel(active.duration_seconds)}</dd></div>
+              <div><dt>{active.kind === 'recording' ? 'Duración' : 'Momento'}</dt><dd>{momentDate.format(new Date(active.occurred_at))}{active.duration_seconds > 0 ? ` · ${durationLabel(active.duration_seconds)}` : ''}</dd></div>
               <div><dt>Partido</dt><dd>{active.session_code} · {matchDate.format(new Date(active.session_started_at))}</dd></div>
+              {active.local_url ? <div><dt>Origen</dt><dd>Este equipo · sin esperar la subida</dd></div> : null}
               {active.kind === 'recording' && active.expires_at ? (
                 <div><dt>Disponible hasta</dt><dd>{matchDate.format(new Date(active.expires_at))}</dd></div>
               ) : null}
@@ -363,6 +413,14 @@ export function LibraryPage({ console: data }: { console: OwnerConsole }) {
           />
         ) : null}
       </Dialog>
+
+      {tvReplay && sourceOf(tvReplay) ? (
+        <ReplayOverlay
+          src={sourceOf(tvReplay) ?? ''}
+          title={`${tvReplay.field_name} · Partido completo`}
+          onClose={() => setTvReplay(null)}
+        />
+      ) : null}
 
       <Dialog
         open={deleteTargets.length > 0}

@@ -83,7 +83,10 @@ export function PlayerPage() {
               </div>
               {media.recording_path ? (
                 <>
-                  <video className="player__video" controls preload="metadata" src={mediaUrl(media.recording_path)} />
+                  <div className="video-frame">
+                    <video className="player__video" controls preload="metadata" src={mediaUrl(media.recording_path)} />
+                    <img className="video-mark" src="/vivoo-logo.svg" alt="" aria-hidden="true" />
+                  </div>
                   <a className="player__download" href={mediaUrl(media.recording_path)} download>
                     <Icon name="arrowRight" size={14} /> Descargar partido completo
                   </a>

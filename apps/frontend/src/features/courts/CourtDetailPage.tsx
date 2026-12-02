@@ -6,6 +6,8 @@ import { AgentPairing } from './AgentPairing';
 import { CameraDialog } from './CameraDialog';
 import { DetectorCalibration } from './DetectorCalibration';
 import { DetectorSensitivity } from './DetectorSensitivity';
+import { ReplayOverlay } from '../replay/ReplayOverlay';
+import { useLocalReplays } from '../replay/useLocalReplays';
 import { CourtQrCard } from './CourtQrCard';
 import { cameraEndpoint, courtState, courtStateLabel, courtStateReason, sportLabel } from '../../lib/court';
 import { getDesktopRuntime, publicAppOrigin } from '../../lib/api';
@@ -49,6 +51,10 @@ export function CourtDetailPage({
   useEffect(() => { void publicAppOrigin().then(setQrOrigin); }, []);
   useEffect(() => { void getDesktopRuntime().then((runtime) => setDesktopAvailable(Boolean(runtime))); }, []);
 
+  const [replayOpen, setReplayOpen] = useState(false);
+  const localReplays = useLocalReplays(camera ? [camera] : [], desktopAvailable);
+  const lastReplay = localReplays[0] ?? null;
+
   const nameDirty = name.trim() !== field.name && name.trim().length > 0;
   const qrLink = useMemo(() => `${qrOrigin}${field.qr_url}`, [field.qr_url, qrOrigin]);
   const recording = field.recording ?? { status: 'idle', session_id: null, started_at: null, started_by: null };
@@ -77,7 +83,17 @@ export function CourtDetailPage({
         <div className="court-hero__actions">
           <Button variant="secondary" size="sm" iconBefore="qr" onClick={() => void copy(qrLink, data, `Enlace de ${field.name} copiado.`)}>Copiar enlace</Button>
           {camera && desktopAvailable ? <Button variant="secondary" size="sm" iconBefore="play" onClick={() => setLiveOpen(true)}>Ver en vivo</Button> : null}
+          {lastReplay && !recordingActive ? (
+            <Button variant="primary" size="sm" iconBefore="play" onClick={() => setReplayOpen(true)}>Repetir último partido</Button>
+          ) : null}
         </div>
+        {replayOpen && lastReplay ? (
+          <ReplayOverlay
+            src={lastReplay.url}
+            title={`${field.name} · Partido terminado ${new Intl.DateTimeFormat('es-AR', { hour: '2-digit', minute: '2-digit' }).format(new Date(lastReplay.finished_at))}`}
+            onClose={() => setReplayOpen(false)}
+          />
+        ) : null}
       </section>
 
       <div className="detail-grid">

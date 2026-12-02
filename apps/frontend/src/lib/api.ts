@@ -466,6 +466,16 @@ export function localAgentPreviewUrl(mode: 'preview' | 'live' = 'preview', camer
   return `${LOCAL_AGENT_BASE}/preview.mjpeg?mode=${mode}${cameraId ? `&camera_id=${encodeURIComponent(cameraId)}` : ''}&t=${Date.now()}`;
 }
 
+export type LocalReplay = { session_id: string; size_bytes: number; finished_at: string };
+
+export function localAgentReplaysUrl(cameraId: string) {
+  return `${LOCAL_AGENT_BASE}/replays?camera_id=${encodeURIComponent(cameraId)}`;
+}
+
+export function localReplayMediaUrl(sessionId: string, cameraId: string) {
+  return `${LOCAL_AGENT_BASE}/replays/${encodeURIComponent(sessionId)}.mp4?camera_id=${encodeURIComponent(cameraId)}`;
+}
+
 export function localAgentConfigUrl(cameraId?: string) {
   return `${LOCAL_AGENT_BASE}/config${cameraId ? `?camera_id=${encodeURIComponent(cameraId)}` : ''}`;
 }

@@ -685,3 +685,45 @@
   .board-toolbar { align-items: stretch; }
   .board-toolbar .cv-btn { width: 100%; }
 }
+
+/* Full-match playback: the vivoo mark is drawn over the player instead of being
+   burned into every match on the server. */
+.video-frame { position: relative; }
+.video-mark {
+  position: absolute;
+  right: 2.5%;
+  bottom: 3.5%;
+  width: clamp(56px, 14%, 180px);
+  opacity: .82;
+  pointer-events: none;
+  user-select: none;
+}
+.video-frame .video-mark { bottom: calc(3.5% + 40px); }
+
+.replay-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  background: #000;
+}
+.replay-overlay__video { width: 100%; height: 100%; object-fit: contain; background: #000; }
+.replay-overlay .video-mark { bottom: calc(3.5% + 56px); }
+.replay-overlay__bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-5);
+  color: #fff;
+  background: linear-gradient(rgba(0, 0, 0, .65), transparent);
+  opacity: 0;
+  transition: opacity .2s ease;
+}
+.replay-overlay:hover .replay-overlay__bar,
+.replay-overlay:focus-within .replay-overlay__bar { opacity: 1; }

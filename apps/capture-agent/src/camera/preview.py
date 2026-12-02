@@ -53,7 +53,7 @@ def stream_mjpeg(rtsp_url: str, fps: int, rotation_degrees: int = 0) -> Iterator
     if rotation_degrees not in rotations:
         raise ValueError("La rotación debe ser 0, 90, 180 o 270 grados")
     process = _start_preview(
-        [ffmpeg, "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-timeout", "8000000", "-i", rtsp_url, "-an", "-vf", f"fps={fps},{rotations[rotation_degrees]}scale=iw:ih", "-q:v", "5", "-f", "mpjpeg", "-boundary_tag", "ffmpeg", "pipe:1"],
+        [ffmpeg, "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-timeout", "8000000", "-i", rtsp_url, "-an", "-vf", f"fps={fps},{rotations[rotation_degrees]}scale='min(1280,iw)':-2", "-q:v", "5", "-f", "mpjpeg", "-boundary_tag", "ffmpeg", "pipe:1"],
     )
     try:
         if process.stdout is None:

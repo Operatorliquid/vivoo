@@ -21,9 +21,15 @@ class WatermarkRequest:
     watermark_path: Path
 
 
+# Output never exceeds 1080p: 4K clips were several times heavier to encode on
+# the server, too large for WhatsApp and no sharper on a phone. Smaller sources
+# keep their size.
+FIT_1080 = "scale=w='min(iw,1920)':h='min(ih,1920)':force_original_aspect_ratio=decrease:force_divisible_by=2"
+
 WATERMARK_FILTER = (
+    f"[0:v]{FIT_1080}[src];"
     "[1:v]format=rgba,colorchannelmixer=aa=0.82[mark];"
-    "[mark][0:v]scale2ref=w=trunc(main_w*0.18/2)*2:h=-1[wm][base];"
+    "[mark][src]scale2ref=w=trunc(main_w*0.18/2)*2:h=-1[wm][base];"
     "[base][wm]overlay=x=W-w-W*0.025:y=H-h-H*0.035:format=auto:shortest=1:eof_action=endall[v]"
 )
 
@@ -74,6 +80,18 @@ def build_ffmpeg_command(request: ClipRequest) -> list[str]:
     return command
 
 
+def build_publish_command(request: WatermarkRequest) -> list[str]:
+    """Publish an H.264 match as-is: a remux takes seconds instead of a full re-encode."""
+    if request.source_path.resolve() == request.output_path.resolve():
+        raise ValueError("La salida debe ser distinta del archivo fuente")
+    return [
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-i", str(request.source_path),
+        "-map", "0:v:0", "-map", "0:a?", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+        "-movflags", "+faststart", str(request.output_path),
+    ]
+
+
 def build_watermark_command(request: WatermarkRequest) -> list[str]:
     if request.source_path.resolve() == request.output_path.resolve():
         raise ValueError("La salida marcada debe ser distinta del archivo fuente")
@@ -83,6 +101,23 @@ def build_watermark_command(request: WatermarkRequest) -> list[str]:
         *_watermark_args(request.watermark_path),
         str(request.output_path),
     ]
+
+
+def video_codec(path: Path) -> str:
+    probe = subprocess.run(
+        [
+            "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,pix_fmt",
+            "-of", "default=noprint_wrappers=1", str(path),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    values = dict(line.split("=", 1) for line in probe.stdout.splitlines() if "=" in line)
+    codec = values.get("codec_name", "")
+    # Every browser plays 8-bit H.264; 10-bit or H.265 must be converted.
+    return codec if values.get("pix_fmt", "yuv420p") in {"yuv420p", "yuvj420p"} else f"{codec}/{values.get('pix_fmt')}"
 
 
 def _media_duration(path: Path) -> float:
@@ -115,9 +150,18 @@ def assemble_highlight(request: ClipRequest) -> Path:
     return request.output_path
 
 
-def watermark_recording(request: WatermarkRequest) -> Path:
+def watermark_recording(request: WatermarkRequest, burn_watermark: bool = False) -> Path:
+    """Prepare the full match for the dashboard and the players.
+
+    H.264 matches are published almost instantly (the dashboard draws the vivoo
+    mark over the player). Other codecs, or ``burn_watermark``, are re-encoded
+    to H.264 at up to 1080p with the mark burned in.
+    """
     request.output_path.parent.mkdir(parents=True, exist_ok=True)
     duration = _media_duration(request.source_path)
+    if not burn_watermark and video_codec(request.source_path) == "h264":
+        _run(build_publish_command(request), max(300, int(duration / 10) + 120), "el partido completo")
+        return request.output_path
     timeout = min(21_600, max(600, int(duration * 4) + 300))
     _run(build_watermark_command(request), timeout, "el partido completo")
     return request.output_path

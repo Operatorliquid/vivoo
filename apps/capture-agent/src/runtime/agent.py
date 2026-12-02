@@ -15,9 +15,10 @@ from inference.monitor import GestureMonitor
 from inference.yolo_pose import YoloPoseDetector
 from local.outbox import EventOutbox
 from local.state import StateStore
+from runtime.replays import LocalReplays
 
 
-AGENT_VERSION = "0.9.7"
+AGENT_VERSION = "0.9.8"
 
 
 class LocalAgentRuntime:
@@ -28,6 +29,7 @@ class LocalAgentRuntime:
         self.outbox = EventOutbox(config.resolved_storage_dir / "agent-events.sqlite3")
         self.probe = RtspProbe()
         self.recorder = LocalRecorder(config.resolved_storage_dir)
+        self.replays = LocalReplays(config.resolved_storage_dir)
         self.api = AgentApiClient(config.cloud_api_url, config.agent_token) if config.agent_token else None
         self.gesture_monitor = self._build_gesture_monitor()
         self._stop = threading.Event()
@@ -151,9 +153,45 @@ class LocalAgentRuntime:
                 effective_status = result.status
                 detail = result.detail
         self.state.mark_probe(effective_status, detail)
+        self._probe_video_format()
         self._heartbeat(effective_status)
         self.sync_recording()
         return self.safe_status()
+
+    def _probe_video_format(self) -> None:
+        """Read codec and resolution from a recorded segment (no extra camera connection).
+
+        Browsers cannot play H.265 everywhere, so the dashboard warns when the
+        camera should be switched to H.264.
+        """
+        session_id = self.state.snapshot().get("recording_session_id")
+        if not session_id or self.state.snapshot().get("video_format_session_id") == session_id:
+            return
+        segments = self.recorder.segment_files()
+        if len(segments) < 2:
+            return
+        try:
+            result = subprocess.run(
+                [
+                    "ffprobe", "-v", "error", "-select_streams", "v:0",
+                    "-show_entries", "stream=codec_name,width,height",
+                    "-of", "default=noprint_wrappers=1", str(segments[-2]),
+                ],
+                capture_output=True, text=True, timeout=15, check=True,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return
+        values = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+        try:
+            width, height = int(values.get("width", 0)), int(values.get("height", 0))
+        except ValueError:
+            width = height = 0
+        self.state.update(
+            video_format_session_id=session_id,
+            video_codec=values.get("codec_name") or None,
+            video_width=width or None,
+            video_height=height or None,
+        )
 
     def _heartbeat(self, status: str) -> None:
         if self.api is None:
@@ -230,12 +268,21 @@ class LocalAgentRuntime:
             if output_path and output_path.exists():
                 self._queue_recording_upload(output_path, recording_session_id)
                 upload_queued = True
+                self.state.update(last_replay_session_id=str(recording_session_id))
+                self.prune_replays()
         if upload_queued:
             threading.Thread(
                 target=self.flush_media_outbox,
                 name="recording-upload",
                 daemon=True,
             ).start()
+
+    def prune_replays(self) -> None:
+        try:
+            pending = [Path(str(item["local_source_path"])) for item in self.outbox.pending_media()]
+            self.replays.prune(protected=pending)
+        except OSError as error:
+            self.state.update(last_error=f"Limpieza de repeticiones: {error}")
 
     def _queue_recording_upload(self, recording_path: Path, session_id: object) -> None:
         if not session_id:
@@ -274,7 +321,11 @@ class LocalAgentRuntime:
                 storage_key = str(upload["storage_key"])
                 self.outbox.set_media_storage_key(upload_id, storage_key)
                 self.outbox.mark_media_sent(upload_id)
-                source_path.unlink(missing_ok=True)
+                if str(item["media_type"]) == "recording":
+                    # Kept for instant replay on the club TV; pruned by age and size.
+                    self.prune_replays()
+                else:
+                    source_path.unlink(missing_ok=True)
                 uploaded_any = True
                 self.state.update(
                     last_uploaded_recording=storage_key,
@@ -490,6 +541,7 @@ class LocalAgentRuntime:
         self._sync_gesture_monitor()
 
     def run_background(self) -> None:
+        self.prune_replays()
         self.sync_cloud_config()
         self.check_camera()
         self.sync_recording()

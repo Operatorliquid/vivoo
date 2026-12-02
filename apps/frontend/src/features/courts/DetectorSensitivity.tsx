@@ -37,7 +37,7 @@ function supportsCloudSettings(version: string | undefined) {
   return true;
 }
 
-type Live = { people: number; raised: boolean; fps: number; lastGestureAt: string | null; version?: string };
+type Live = { people: number; raised: boolean; fps: number; lastGestureAt: string | null; version?: string; codec?: string | null; width?: number | null; height?: number | null };
 
 export function DetectorSensitivity({
   camera,
@@ -69,6 +69,9 @@ export function DetectorSensitivity({
             fps: state.gesture_inference_fps ?? 0,
             lastGestureAt: state.last_gesture_at ?? null,
             version: status?.agent?.version,
+            codec: state.video_codec ?? null,
+            width: state.video_width ?? null,
+            height: state.video_height ?? null,
           });
         })
         .catch(() => { if (active) setLive(null); });
@@ -111,6 +114,13 @@ export function DetectorSensitivity({
           <div><dt>Último gesto</dt><dd>{lastGesture}</dd></div>
         </dl>
       ) : null}
+      {live?.codec === 'hevc' ? (
+        <p className="detector-sensitivity__warning" role="status">
+          La cámara transmite en H.265. Para que los partidos se vean en cualquier TV o celular sin esperar,
+          configurala en H.264 desde su app (calidad principal, sin códec inteligente).
+        </p>
+      ) : null}
+      {live?.width && live.height ? <p className="t-meta">Imagen de la cámara: {live.width} × {live.height}</p> : null}
     </div>
   );
 }

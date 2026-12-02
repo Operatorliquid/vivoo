@@ -10,7 +10,7 @@ from worker_api_client import WorkerApiClient
 
 
 class HighlightWorker:
-    def __init__(self, api: WorkerApiClient, media_root: Path, evolution: EvolutionApiClient | None = None, public_media_base_url: str = "", media_repository: MediaRepository | None = None, watermark_path: Path | None = None) -> None:
+    def __init__(self, api: WorkerApiClient, media_root: Path, evolution: EvolutionApiClient | None = None, public_media_base_url: str = "", media_repository: MediaRepository | None = None, watermark_path: Path | None = None, burn_recording_watermark: bool = False) -> None:
         self.api = api
         self.media_root = media_root
         self.media = media_repository or MediaRepository(media_root)
@@ -18,6 +18,7 @@ class HighlightWorker:
         self.public_media_base_url = public_media_base_url.rstrip("/")
         self.watermark_path = watermark_path or Path(__file__).resolve().parents[2] / "assets" / "vivoo-watermark.png"
         self.delivery_outbox = DeliveryOutbox(media_root / ".vivoo-delivery-outbox.sqlite3")
+        self.burn_recording_watermark = burn_recording_watermark
         self.active_job_id: str | None = None
 
     def process_once(self) -> bool:
@@ -46,7 +47,7 @@ class HighlightWorker:
             output_key = job["output_storage_key"]
             output_path = self.media.working_path(output_key)
             if job_type == "watermark_recording":
-                watermark_recording(WatermarkRequest(source_path, output_path, self.watermark_path))
+                watermark_recording(WatermarkRequest(source_path, output_path, self.watermark_path), self.burn_recording_watermark)
             elif job_type == "assemble_highlight":
                 assemble_highlight(ClipRequest(
                     source_path, output_path, 0, max(1, int(job["duration_seconds"])), self.watermark_path,

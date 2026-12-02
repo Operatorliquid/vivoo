@@ -59,7 +59,7 @@ def test_full_recording_is_watermarked_before_becoming_available(tmp_path: Path,
     source.parent.mkdir(parents=True)
     source.write_bytes(b"raw-match")
 
-    def fake_watermark(request):
+    def fake_watermark(request, burn_watermark=False):
         request.output_path.parent.mkdir(parents=True, exist_ok=True)
         request.output_path.write_bytes(b"vivoo-watermarked-match")
         return request.output_path

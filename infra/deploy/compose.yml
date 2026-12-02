@@ -185,6 +185,9 @@ services:
       PUBLIC_MEDIA_BASE_URL: ${PUBLIC_BASE_URL:?PUBLIC_BASE_URL must be set}/api
       # Evolution fetches the protected one-time media URL over the private network.
       EVOLUTION_MEDIA_BASE_URL: http://api.internal:8000
+      # H.264 matches are published as recorded (the dashboard overlays the mark);
+      # set true to burn the watermark into every full match (slow: ~real time).
+      RECORDING_BURN_WATERMARK: ${RECORDING_BURN_WATERMARK:-false}
       EVOLUTION_API_URL: ${EVOLUTION_API_URL:-http://evolution-api:8080}
       EVOLUTION_API_KEY: ${EVOLUTION_API_KEY:-}
       EVOLUTION_INSTANCE: ${EVOLUTION_INSTANCE:-courtvision}

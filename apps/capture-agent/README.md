@@ -47,6 +47,28 @@ comprobación funciona cuando el dueño abre la plataforma desde la PC de la
 cancha. Desde otra ubicación se muestra el estado sincronizado, no el RTSP
 directo.
 
+## Repetición inmediata en la TV del club
+
+Al terminar un partido, el video completo se arma en la PC del club en segundos
+y queda disponible en `http://127.0.0.1:8781/v1/replays` (con soporte de rangos
+para adelantar y retroceder). El panel de la app lo reproduce directamente
+desde la PC: **Repetir último partido** en la cancha o **Pantalla completa** en
+la biblioteca, sin esperar la subida ni el procesamiento en la nube. Se guardan
+hasta 48 horas o 40 GB, siempre dejando 8 GB libres; los partidos que todavía
+no se subieron nunca se borran.
+
+## Cámaras 4K / 8 MP
+
+- El detector intenta decodificar con la placa de video (`-hwaccel auto`) y
+  vuelve a software si el equipo no la tiene.
+- La vista previa se limita a 1280 px de ancho.
+- El agente lee el códec y la resolución de lo grabado; el panel avisa si la
+  cámara transmite en H.265. Configurarla en **H.264** (sin códec inteligente):
+  así el partido se publica en segundos y se ve en cualquier TV o celular.
+- En la nube, los partidos H.264 se publican sin recodificar (el panel dibuja
+  la marca vivoo sobre el reproductor). H.265 se convierte a H.264 1080p. Los
+  highlights se entregan como máximo en 1080p.
+
 ## Cómo decide el detector
 
 1. **Dos pasadas por cuadro.** El modelo de pose analiza la imagen completa y,

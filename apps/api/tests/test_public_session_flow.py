@@ -254,3 +254,24 @@ def test_worker_can_lease_and_complete_highlight_job() -> None:
     job = job_response.json()
     completed = client.post(f"/worker/jobs/{job['job_id']}/complete", json={'succeeded': True, 'output_storage_key': job['output_storage_key']}, headers={'Authorization': 'Bearer courtvision-local-worker'})
     assert completed.status_code == 204
+
+
+def test_highlights_are_processed_before_a_queued_full_match() -> None:
+    from uuid import uuid4
+
+    from services.store import ProcessingJobRecord
+
+    for item in store.processing_jobs.values():
+        if item.status in {'queued', 'retryable'}:
+            item.status = 'succeeded'
+    recording_job = ProcessingJobRecord(uuid4(), 'watermark_recording', uuid4(), f'watermark_recording:{uuid4()}')
+    highlight_job = ProcessingJobRecord(uuid4(), 'assemble_highlight', uuid4(), f'assemble_highlight:{uuid4()}')
+    store.processing_jobs[recording_job.id] = recording_job  # queued first
+    store.processing_jobs[highlight_job.id] = highlight_job
+    try:
+        store.lease_next_job()  # the highlight resource does not exist: it is failed, not skipped
+        assert highlight_job.status == 'failed'
+        assert recording_job.status == 'queued'
+    finally:
+        store.processing_jobs.pop(recording_job.id, None)
+        store.processing_jobs.pop(highlight_job.id, None)

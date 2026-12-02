@@ -5,6 +5,15 @@ import shutil
 import subprocess
 import threading
 
+# Hardware decoding keeps a 4K/8 MP camera from saturating the club computer.
+# FFmpeg falls back to software when no decoder is available; if a GPU driver
+# still fails to deliver frames, it is disabled for the rest of the process.
+_HARDWARE_DECODING = {"enabled": True}
+
+
+def hardware_decoding_enabled() -> bool:
+    return _HARDWARE_DECODING["enabled"]
+
 
 def stream_bgr_frames(
     rtsp_url: str,
@@ -38,7 +47,11 @@ def stream_bgr_frames(
     }
     if rotation_degrees not in rotations:
         raise ValueError("La rotación debe ser 0, 90, 180 o 270 grados")
-    input_options = ["-rtsp_transport", "tcp", "-timeout", "8000000"] if rtsp_url.lower().startswith("rtsp://") else []
+    live = rtsp_url.lower().startswith(("rtsp://", "rtsps://"))
+    use_hardware = live and _HARDWARE_DECODING["enabled"]
+    input_options = ["-rtsp_transport", "tcp", "-timeout", "8000000"] if live else []
+    if use_hardware:
+        input_options = ["-hwaccel", "auto", *input_options]
     command = [
         ffmpeg,
         "-hide_banner",
@@ -64,7 +77,8 @@ def stream_bgr_frames(
     )
     frame_size = width * height * 3
     if drop_stale is None:
-        drop_stale = rtsp_url.lower().startswith(("rtsp://", "rtsps://"))
+        drop_stale = live
+    delivered = 0
 
     def read_frame() -> object | None:
         chunks = bytearray()
@@ -85,6 +99,7 @@ def stream_bgr_frames(
                 frame = read_frame()
                 if frame is None:
                     break
+                delivered += 1
                 yield frame
         else:
             latest = _LatestFrame()
@@ -101,8 +116,11 @@ def stream_bgr_frames(
                     if latest.finished:
                         break
                     continue
+                delivered += 1
                 yield frame
     finally:
+        if use_hardware and delivered == 0 and not stop_event.is_set():
+            _HARDWARE_DECODING["enabled"] = False
         if process.poll() is None:
             process.terminate()
             try:

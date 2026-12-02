@@ -1632,7 +1632,9 @@ class LocalStore:
                 recovered = True
         if recovered:
             self._persist_runtime()
-        job = next((item for item in self.processing_jobs.values() if item.status in {"queued", "retryable"}), None)
+        # Highlights go out to players' phones: they never wait behind a full match.
+        pending = [item for item in self.processing_jobs.values() if item.status in {"queued", "retryable"}]
+        job = next((item for item in pending if item.job_type != "watermark_recording"), None) or next(iter(pending), None)
         if job is None:
             return None
         if job.job_type == "watermark_recording":
@@ -1723,7 +1725,7 @@ class LocalStore:
                 self._activity(
                     f"recording:{recording.id}:processed", "recording", "success" if succeeded else "error",
                     "Partido disponible" if succeeded else "Falló el procesamiento del partido",
-                    f"{field_name} · video completo con marca Vivoo" if succeeded else f"{field_name} · {job.last_error}",
+                    f"{field_name} · video completo listo para ver" if succeeded else f"{field_name} · {job.last_error}",
                     datetime.now(timezone.utc), field_id=field_id, session_id=session.id,
                     href=f"/library?recording={recording.id}",
                 )
