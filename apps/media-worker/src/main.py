@@ -46,12 +46,27 @@ def main() -> None:
                 worker.api.heartbeat({
                     "delivery_queue_depth": worker.delivery_outbox.pending_count(),
                     "active_job_id": worker.active_job_id,
+                    "active_job_ids": worker.active_job_ids,
                 })
             except WorkerApiError:
                 pass
             time.sleep(15)
 
     threading.Thread(target=heartbeat_loop, name="worker-heartbeat", daemon=True).start()
+
+    def background_loop() -> None:
+        # 1080p copies of 4K matches: slow, lowest CPU priority, never blocking
+        # highlights or the next match on the main lane.
+        while True:
+            try:
+                processed = worker.process_once("background")
+            except Exception as error:  # keep the lane alive whatever happens
+                print(f"Background lane error: {error}", flush=True)
+                processed = False
+            if not processed:
+                time.sleep(10)
+
+    threading.Thread(target=background_loop, name="worker-background", daemon=True).start()
     while True:
         try:
             processed = worker.process_once()

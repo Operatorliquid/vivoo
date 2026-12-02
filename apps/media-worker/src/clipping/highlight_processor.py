@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 import subprocess
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -122,15 +123,34 @@ def build_ffmpeg_command(request: ClipRequest) -> list[str]:
     return command
 
 
-def build_publish_command(request: WatermarkRequest) -> list[str]:
-    """Publish an H.264 match as-is: a remux takes seconds instead of a full re-encode."""
+def build_publish_command(request: WatermarkRequest, hevc: bool = False) -> list[str]:
+    """Publish a match as-is: a remux takes seconds instead of a full re-encode.
+
+    H.265 is tagged ``hvc1`` so Safari and Chrome's hardware decoders accept it.
+    """
     if request.source_path.resolve() == request.output_path.resolve():
         raise ValueError("La salida debe ser distinta del archivo fuente")
     return [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
         "-i", str(request.source_path),
-        "-map", "0:v:0", "-map", "0:a?", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+        "-map", "0:v:0", "-map", "0:a?", "-c:v", "copy", *(["-tag:v", "hvc1"] if hevc else []),
+        "-c:a", "aac", "-b:a", "128k",
         "-movflags", "+faststart", str(request.output_path),
+    ]
+
+
+def build_fallback_command(request: WatermarkRequest) -> list[str]:
+    """1080p H.264 copy of a 4K H.265 match, at the lowest CPU priority."""
+    if request.source_path.resolve() == request.output_path.resolve():
+        raise ValueError("La salida debe ser distinta del archivo fuente")
+    nice = shutil.which("nice")
+    return [
+        *([nice, "-n", "19"] if nice else []),
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-i", str(request.source_path),
+        "-map", "0:v:0", "-map", "0:a?", "-vf", FIT_1080,
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(request.output_path),
     ]
 
 
@@ -217,19 +237,35 @@ def assemble_highlight(request: ClipRequest) -> Path:
     return request.output_path
 
 
+def published_video_codec(source_codec: str, burn_watermark: bool = False) -> str:
+    """Codec of the published full match for a source in ``source_codec``."""
+    if not burn_watermark and source_codec == "h264":
+        return "h264"
+    if not burn_watermark and source_codec.startswith("hevc"):
+        return "hevc"
+    return "h264"
+
+
 def watermark_recording(request: WatermarkRequest, burn_watermark: bool = False) -> Path:
     """Prepare the full match for the dashboard and the players.
 
-    H.264 matches are published almost instantly (the dashboard draws the vivoo
-    mark over the player). Other codecs, or ``burn_watermark``, are re-encoded
-    to H.264 at up to 1080p with the mark burned in.
+    H.264 and H.265 matches are published untouched, in the camera's full
+    resolution, almost instantly (the dashboard draws the vivoo mark over the
+    player). H.265 later gets a 1080p H.264 copy for devices that cannot play
+    it (see ``transcode_recording_fallback``). Other codecs, or
+    ``burn_watermark``, are re-encoded to H.264 at up to 1080p with the mark.
     """
     request.output_path.parent.mkdir(parents=True, exist_ok=True)
     duration = _media_duration(request.source_path)
-    browser_ready = video_codec(request.source_path) == "h264"
-    if not burn_watermark and browser_ready:
-        _run(build_publish_command(request), max(300, int(duration / 10) + 120), "el partido completo")
+    codec = video_codec(request.source_path)
+    if not burn_watermark and (codec == "h264" or codec.startswith("hevc")):
+        _run(
+            build_publish_command(request, hevc=codec.startswith("hevc")),
+            max(300, int(duration / 10) + 120),
+            "el partido completo",
+        )
         return request.output_path
+    browser_ready = codec == "h264"
     timeout = min(21_600, max(600, int(duration * 4) + 300))
     fit_1080 = not browser_ready
     size = video_size(request.source_path)
@@ -239,4 +275,13 @@ def watermark_recording(request: WatermarkRequest, burn_watermark: bool = False)
         timeout,
         "el partido completo",
     )
+    return request.output_path
+
+
+def transcode_recording_fallback(request: WatermarkRequest) -> Path:
+    """Build the 1080p H.264 copy of a 4K H.265 match (runs in the background)."""
+    request.output_path.parent.mkdir(parents=True, exist_ok=True)
+    duration = _media_duration(request.source_path)
+    timeout = min(8 * 3600, max(1800, int(duration * 6) + 600))
+    _run(build_fallback_command(request), timeout, "la versión 1080p del partido")
     return request.output_path

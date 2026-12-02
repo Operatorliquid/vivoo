@@ -5,6 +5,7 @@ import { getPlayerMediaPage, publicMediaUrl } from '../../lib/api';
 import type { PlayerMediaPage } from '../../lib/api';
 import { goToView } from '../../app/routes';
 import { sportLabel } from '../../lib/court';
+import { MatchVideo } from '../replay/MatchVideo';
 
 /**
  * Página privada del jugador: el partido completo y sus momentos.
@@ -84,12 +85,22 @@ export function PlayerPage() {
               {media.recording_path ? (
                 <>
                   <div className="video-frame">
-                    <video className="player__video" controls preload="metadata" src={mediaUrl(media.recording_path)} />
+                    <MatchVideo
+                      className="player__video"
+                      primary={mediaUrl(media.recording_path)}
+                      fallback={media.recording_fallback_path ? mediaUrl(media.recording_fallback_path) : null}
+                      codec={media.recording_codec}
+                    />
                     <img className="video-mark" src="/vivoo-logo.svg" alt="" aria-hidden="true" />
                   </div>
                   <a className="player__download" href={mediaUrl(media.recording_path)} download>
-                    <Icon name="arrowRight" size={14} /> Descargar partido completo
+                    <Icon name="arrowRight" size={14} /> Descargar partido completo{media.recording_codec?.startsWith('hevc') ? ' (4K)' : ''}
                   </a>
+                  {media.recording_fallback_path ? (
+                    <a className="player__download" href={mediaUrl(media.recording_fallback_path)} download>
+                      <Icon name="arrowRight" size={14} /> Descargar en 1080p (más liviano)
+                    </a>
+                  ) : null}
                   {media.recording_expires_at ? (
                     <p className="player__retention">Disponible hasta {new Date(media.recording_expires_at).toLocaleString('es-AR')}.</p>
                   ) : null}

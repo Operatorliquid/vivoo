@@ -32,19 +32,22 @@ class WorkerApiClient:
         except OSError as error:
             raise WorkerApiError("Worker API unavailable") from error
 
-    def lease_next_job(self) -> dict | None:
-        status_code, body = self._request("GET", "/worker/jobs/next")
+    def lease_next_job(self, lane: str = "main") -> dict | None:
+        path = "/worker/jobs/next" if lane == "main" else f"/worker/jobs/next?lane={lane}"
+        status_code, body = self._request("GET", path)
         return json.loads(body) if status_code != 204 and body else None
 
     def heartbeat(self, metadata: dict | None = None) -> None:
         self._request("POST", "/worker/heartbeat", metadata or {})
 
-    def complete_job(self, job_id: UUID, succeeded: bool, output_storage_key: str | None = None, error: str | None = None) -> None:
-        self._request("POST", f"/worker/jobs/{job_id}/complete", {
-            "succeeded": succeeded,
-            "output_storage_key": output_storage_key,
-            "error": error,
-        })
+    def complete_job(
+        self, job_id: UUID, succeeded: bool, output_storage_key: str | None = None,
+        error: str | None = None, video_codec: str | None = None,
+    ) -> None:
+        payload = {"succeeded": succeeded, "output_storage_key": output_storage_key, "error": error}
+        if video_codec:
+            payload["video_codec"] = video_codec
+        self._request("POST", f"/worker/jobs/{job_id}/complete", payload)
 
     def report_delivery(self, job_id: UUID, phone_e164: str, display_name: str, succeeded: bool, error: str | None = None) -> None:
         self._request("POST", f"/worker/jobs/{job_id}/delivery", {

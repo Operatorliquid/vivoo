@@ -275,3 +275,78 @@ def test_highlights_are_processed_before_a_queued_full_match() -> None:
     finally:
         store.processing_jobs.pop(recording_job.id, None)
         store.processing_jobs.pop(highlight_job.id, None)
+
+
+def test_hevc_match_is_published_in_4k_and_gets_a_background_1080p_copy() -> None:
+    session = client.post('/public/fields/field-01/sessions', json={
+        'display_name': 'Cuatro Ka',
+        'phone_e164': '+5491155550188',
+        'recording_consent': True,
+        'messaging_consent': False,
+    }, headers={'Idempotency-Key': 'hevc-4k-session'})
+    session_id = UUID(session.json()['session_id'])
+    access_token = session.json()['access_token']
+    request = PresignUploadRequest(
+        session_id=session_id, media_type='recording', content_type='video/mp4', size_bytes=10, checksum='c' * 64,
+    )
+    store.register_media_upload(request)
+    recording = store.recordings[session_id]
+    store.mark_media_upload_available(recording.storage_key)
+    store.sessions[session_id].ended_at = datetime.now(timezone.utc)
+
+    # Drain anything another test left on the main lane before this match.
+    job = store.lease_next_job()
+    while job is not None and job['resource_id'] != str(recording.id):
+        store.complete_job(UUID(job['job_id']), True, job['output_storage_key'])
+        job = store.lease_next_job()
+    assert job is not None and job['job_type'] == 'watermark_recording'
+    assert store.lease_next_job('background') is None
+
+    store.complete_job(UUID(job['job_id']), True, job['output_storage_key'], video_codec='hevc')
+    assert recording.status == 'available'
+    assert recording.video_codec == 'hevc'
+    assert recording.fallback_status == 'processing'
+    page = client.get(f'/public/access/{access_token}').json()
+    assert page['recording_path'].endswith('/recording')
+    assert page['recording_codec'] == 'hevc'
+    assert page['recording_fallback_path'] is None
+    assert client.get(f'/public/access/{access_token}/recording?variant=1080p').status_code == 404
+
+    # The 1080p copy never competes with highlights: only the background lane sees it.
+    assert all(
+        item.job_type != 'fallback_recording'
+        for item in [store.processing_jobs[UUID(j['job_id'])] for j in filter(None, [store.lease_next_job()])]
+    )
+    fallback = store.lease_next_job('background')
+    assert fallback is not None
+    assert fallback['job_type'] == 'fallback_recording'
+    assert fallback['source_storage_key'] == recording.storage_key
+    assert fallback['output_storage_key'].endswith('-1080p.mp4')
+    store.complete_job(UUID(fallback['job_id']), True, fallback['output_storage_key'])
+
+    assert recording.fallback_status == 'available'
+    page = client.get(f'/public/access/{access_token}').json()
+    assert page['recording_fallback_path'].endswith('/recording?variant=1080p')
+    assert set(store._recording_keys(recording)) == {recording.storage_key, fallback['output_storage_key']}
+
+
+def test_h264_match_needs_no_fallback() -> None:
+    session = client.post('/public/fields/field-01/sessions', json={
+        'display_name': 'Hache',
+        'phone_e164': '+5491155550189',
+        'recording_consent': True,
+        'messaging_consent': False,
+    }, headers={'Idempotency-Key': 'h264-session'})
+    session_id = UUID(session.json()['session_id'])
+    store.register_media_upload(PresignUploadRequest(
+        session_id=session_id, media_type='recording', content_type='video/mp4', size_bytes=10, checksum='d' * 64,
+    ))
+    recording = store.recordings[session_id]
+    store.mark_media_upload_available(recording.storage_key)
+    job = store.lease_next_job()
+    while job is not None and job['resource_id'] != str(recording.id):
+        store.complete_job(UUID(job['job_id']), True, job['output_storage_key'])
+        job = store.lease_next_job()
+    store.complete_job(UUID(job['job_id']), True, job['output_storage_key'], video_codec='h264')
+    assert recording.fallback_status == ''
+    assert store.lease_next_job('background') is None

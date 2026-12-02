@@ -84,6 +84,9 @@ class PlayerMediaPage(BaseModel):
     started_at: datetime
     recording_status: Literal["in_progress", "processing", "available", "expired"]
     recording_path: str | None = None
+    # 1080p H.264 copy of an H.265 (4K) match for devices that cannot play H.265.
+    recording_fallback_path: str | None = None
+    recording_codec: str | None = None
     recording_expires_at: datetime | None = None
     highlights: list[PlayerHighlight]
 
@@ -103,6 +106,7 @@ class WorkerJobCompleteRequest(BaseModel):
     succeeded: bool
     output_storage_key: str | None = None
     error: str | None = Field(default=None, max_length=500)
+    video_codec: str | None = Field(default=None, max_length=40)
 
 
 class WorkerDeliveryResultRequest(BaseModel):

@@ -71,11 +71,35 @@ def test_h264_match_is_published_without_reencoding(tmp_path: Path) -> None:
 
 
 @needs_ffmpeg
-def test_h265_match_is_converted_to_browser_friendly_1080p(tmp_path: Path) -> None:
+def test_h265_match_is_published_untouched_in_4k(tmp_path: Path) -> None:
     source = _source(tmp_path / "match.mp4", "3840x2160", "libx265")
     assert video_codec(source) == "hevc"
     output = watermark_recording(WatermarkRequest(source, tmp_path / "out.mp4", WATERMARK))
+    assert _stream(output) == {"codec_name": "hevc", "width": "3840", "height": "2160"}
+    tag = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_tag_string",
+         "-of", "default=nw=1:nk=1", str(output)], check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    assert tag == "hvc1"
+
+
+@needs_ffmpeg
+def test_h265_match_gets_a_1080p_h264_copy(tmp_path: Path) -> None:
+    from clipping.highlight_processor import transcode_recording_fallback
+
+    source = _source(tmp_path / "match.mp4", "3840x2160", "libx265")
+    output = transcode_recording_fallback(WatermarkRequest(source, tmp_path / "out-1080p.mp4", WATERMARK))
     assert _stream(output) == {"codec_name": "h264", "width": "1920", "height": "1080"}
+
+
+def test_published_codec_follows_the_source() -> None:
+    from clipping.highlight_processor import published_video_codec
+
+    assert published_video_codec("h264") == "h264"
+    assert published_video_codec("hevc") == "hevc"
+    assert published_video_codec("hevc/yuv420p10le") == "hevc"
+    assert published_video_codec("hevc", burn_watermark=True) == "h264"
+    assert published_video_codec("mjpeg") == "h264"
 
 
 @needs_ffmpeg

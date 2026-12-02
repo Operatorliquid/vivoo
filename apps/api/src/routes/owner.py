@@ -352,6 +352,10 @@ def recordings(current_owner: dict[str, str] = Depends(get_current_owner)):
             path = f"/owner/recordings/{recording_id}/media?ticket={ticket}"
             item["media_path"] = path
             item["download_path"] = f"{path}&download=1"
+            if item.get("fallback_available"):
+                item["fallback_media_path"] = f"{path}&variant=1080p"
+        item.setdefault("fallback_media_path", None)
+        item.pop("fallback_available", None)
     return {"items": items}
 
 
@@ -379,12 +383,12 @@ def delete_recording(recording_id: UUID, current_owner: dict[str, str] = Depends
 
 
 @router.get("/recordings/{recording_id}/media")
-def recording_media(recording_id: UUID, ticket: str, download: bool = False):
+def recording_media(recording_id: UUID, ticket: str, download: bool = False, variant: str = ""):
     try:
         ticket_owner = verify_owner_media_ticket(ticket, str(recording_id))
     except ValueError:
         raise HTTPException(status_code=401, detail="El acceso al video venció") from None
-    storage_key = store.resolve_owner_recording_media(ticket_owner["owner_id"], recording_id)
+    storage_key = store.resolve_owner_recording_media(ticket_owner["owner_id"], recording_id, variant)
     return media_storage.playback_response(
         storage_key,
         f"vivoo-partido-{str(recording_id)[:8]}.mp4",

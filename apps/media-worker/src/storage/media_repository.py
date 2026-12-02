@@ -31,6 +31,22 @@ class MediaRepository:
         )
         return path
 
+    def materialize_private(self, storage_key: str, owner: str) -> Path:
+        """Download ``storage_key`` into a directory only ``owner`` uses."""
+        relative = self._safe_key(storage_key)
+        if not self.s3_bucket:
+            return self.local_root / relative
+        path = self.local_root / f".{owner}" / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        import boto3
+
+        boto3.client("s3", region_name=self.aws_region).download_file(
+            self.s3_bucket,
+            relative.as_posix(),
+            str(path),
+        )
+        return path
+
     def working_path(self, storage_key: str) -> Path:
         path = self.local_root / self._safe_key(storage_key)
         path.parent.mkdir(parents=True, exist_ok=True)

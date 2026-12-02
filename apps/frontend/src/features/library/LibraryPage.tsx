@@ -4,6 +4,8 @@ import type { CaptureState } from '@courtvision/design-system';
 import type { OwnerConsole } from '../../app/useOwnerConsole';
 import { goToSection } from '../../app/routes';
 import { getDesktopRuntime, publicMediaUrl } from '../../lib/api';
+import { MatchVideo } from '../replay/MatchVideo';
+import { bestSource } from '../replay/matchQuality';
 import { ReplayOverlay } from '../replay/ReplayOverlay';
 import { useLocalReplays } from '../replay/useLocalReplays';
 import type { OwnerHighlight, OwnerLibraryRecording } from '../../lib/api';
@@ -15,7 +17,17 @@ type LibraryItem = ((OwnerHighlight & { kind: 'highlight' }) | (OwnerLibraryReco
   local_only?: boolean;
 };
 
-const sourceOf = (item: LibraryItem) => item.local_url ?? (item.media_path ? publicMediaUrl(item.media_path) : null);
+const matchSources = (item: OwnerLibraryRecording) => ({
+  primary: item.media_path ? publicMediaUrl(item.media_path) : null,
+  fallback: item.fallback_media_path ? publicMediaUrl(item.fallback_media_path) : null,
+  codec: item.video_codec,
+});
+
+const sourceOf = (item: LibraryItem) => {
+  if (item.local_url) return item.local_url;
+  if (item.kind === 'recording') return bestSource(matchSources(item));
+  return item.media_path ? publicMediaUrl(item.media_path) : null;
+};
 
 const STATUS: Record<LibraryItem['status'], { state: CaptureState; label: string }> = {
   available: { state: 'live', label: 'Listo' },
@@ -386,10 +398,14 @@ export function LibraryPage({ console: data }: { console: OwnerConsole }) {
           </>
         ) : undefined}
       >
-        {active && sourceOf(active) ? (
+        {active && (sourceOf(active) || (active.kind === 'recording' && active.media_path)) ? (
           <div className="library-player">
             <div className="video-frame">
-              <video controls autoPlay playsInline preload="auto" src={sourceOf(active) ?? undefined} />
+              {active.kind === 'recording' && !active.local_url ? (
+                <MatchVideo {...matchSources(active)} autoPlay preload="auto" />
+              ) : (
+                <video controls autoPlay playsInline preload="auto" src={sourceOf(active) ?? undefined} />
+              )}
               {active.kind === 'recording' ? <img className="video-mark" src="/vivoo-logo.svg" alt="" aria-hidden="true" /> : null}
             </div>
             <dl className="library-player__meta">

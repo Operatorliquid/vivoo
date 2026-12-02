@@ -34,8 +34,8 @@ def get_player_media(access_token: str):
 
 
 @router.get("/access/{access_token}/recording")
-def get_full_recording(access_token: str):
-    _, storage_key = store.resolve_player_media(access_token)
+def get_full_recording(access_token: str, variant: str = ""):
+    _, storage_key = store.resolve_player_media(access_token, variant=variant)
     return media_storage.playback_response(storage_key, "courtvision-partido.mp4")
 
 

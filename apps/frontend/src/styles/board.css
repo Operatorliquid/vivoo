@@ -727,3 +727,23 @@
 }
 .replay-overlay:hover .replay-overlay__bar,
 .replay-overlay:focus-within .replay-overlay__bar { opacity: 1; }
+
+/* Full match: 4K original / 1080p copy switch, drawn over the player. */
+.match-video { position: relative; }
+.match-video > video { display: block; width: 100%; }
+.match-video__quality {
+  position: absolute; top: 10px; right: 10px; z-index: 2;
+  display: inline-flex; gap: 2px; padding: 3px;
+  border-radius: 999px; background: rgb(0 0 0 / 0.55); backdrop-filter: blur(6px);
+}
+.match-video__quality button {
+  border: 0; border-radius: 999px; padding: 4px 10px;
+  font: inherit; font-size: 12px; font-weight: 600; line-height: 1.2;
+  color: rgb(255 255 255 / 0.78); background: transparent; cursor: pointer;
+}
+.match-video__quality button.is-active { color: #111; background: #fff; }
+.match-video__quality button:disabled { cursor: default; opacity: 0.55; }
+.match-video__quality button:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+.match-video__notice {
+  margin: 8px 0 0; font-size: 13px; color: var(--cv-text-muted, #9aa0a6);
+}

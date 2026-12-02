@@ -38,6 +38,9 @@ export type PlayerMediaPage = {
   started_at: string;
   recording_status: 'in_progress' | 'processing' | 'available' | 'expired';
   recording_path: string | null;
+  /** 1080p H.264 copy when the camera records in H.265 (4K). */
+  recording_fallback_path?: string | null;
+  recording_codec?: string | null;
   recording_expires_at: string | null;
   highlights: PlayerMediaHighlight[];
 };
@@ -170,6 +173,10 @@ export type OwnerLibraryRecording = {
   status: 'processing' | 'available';
   media_path: string | null;
   download_path: string | null;
+  /** Codec of ``media_path`` ("h264" or "hevc"); H.265 matches get a 1080p copy. */
+  video_codec?: string | null;
+  fallback_media_path?: string | null;
+  fallback_status?: 'processing' | 'available' | 'failed' | null;
 };
 export type OwnerButton = { device_id: string; label: string; status: 'ready' | 'offline'; last_seen: string };
 export type OwnerRecordingState = {

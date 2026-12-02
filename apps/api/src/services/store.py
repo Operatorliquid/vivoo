@@ -42,6 +42,7 @@ MAX_SESSION_DURATION = timedelta(minutes=90)
 FULL_RECORDING_RETENTION = timedelta(days=7)
 PLAYER_ACCESS_TTL = timedelta(hours=max(1, int(os.getenv("PLAYER_ACCESS_TTL_HOURS", "168"))))
 AGENT_HEARTBEAT_TIMEOUT = timedelta(seconds=max(60, int(os.getenv("AGENT_HEARTBEAT_TIMEOUT_SECONDS", "95"))))
+FALLBACK_JOB = "fallback_recording"
 PROCESSING_LEASE_TIMEOUT = timedelta(seconds=max(30, int(os.getenv("PROCESSING_LEASE_TIMEOUT_SECONDS", "120"))))
 MONTHLY_FAVORITE_RETENTION = timedelta(days=30)
 
@@ -118,6 +119,16 @@ class RecordingRecord:
     session_id: UUID
     storage_key: str
     status: str = "processing"
+    # Codec of ``storage_key`` once published ("h264", "hevc", ...). H.265
+    # matches are published untouched in 4K and get a 1080p H.264 copy for
+    # devices that cannot play H.265.
+    video_codec: str = ""
+    fallback_storage_key: str = ""
+    fallback_status: str = ""
+
+    @property
+    def needs_fallback(self) -> bool:
+        return bool(self.video_codec) and not self.video_codec.startswith("h264")
 
 
 @dataclass
@@ -272,7 +283,11 @@ class LocalStore:
                 for item in self.highlights.values()
             ],
             "recordings": [
-                {"id": str(item.id), "session_id": str(item.session_id), "storage_key": item.storage_key, "status": item.status}
+                {
+                    "id": str(item.id), "session_id": str(item.session_id), "storage_key": item.storage_key,
+                    "status": item.status, "video_codec": item.video_codec,
+                    "fallback_storage_key": item.fallback_storage_key, "fallback_status": item.fallback_status,
+                }
                 for item in self.recordings.values()
             ],
             "processing_jobs": [
@@ -356,7 +371,11 @@ class LocalStore:
             for item in payload.get("highlights", [])
         }
         self.recordings = {
-            UUID(str(item["session_id"])): RecordingRecord(UUID(str(item["id"])), UUID(str(item["session_id"])), str(item["storage_key"]), str(item.get("status", "processing")))
+            UUID(str(item["session_id"])): RecordingRecord(
+                UUID(str(item["id"])), UUID(str(item["session_id"])), str(item["storage_key"]),
+                str(item.get("status", "processing")), str(item.get("video_codec") or ""),
+                str(item.get("fallback_storage_key") or ""), str(item.get("fallback_status") or ""),
+            )
             for item in payload.get("recordings", [])
         }
         self.recordings_by_key = {item.storage_key: item.id for item in self.recordings.values()}
@@ -1175,6 +1194,9 @@ class LocalStore:
                 "duration_seconds": duration_seconds,
                 "status": recording.status,
                 "media_available": recording.status == "available" and bool(recording.storage_key),
+                "video_codec": recording.video_codec or None,
+                "fallback_available": recording.fallback_status == "available" and bool(recording.fallback_storage_key),
+                "fallback_status": recording.fallback_status or None,
             })
         return sorted(items, key=lambda item: str(item["occurred_at"]), reverse=True)
 
@@ -1221,13 +1243,25 @@ class LocalStore:
         if changed:
             self._persist_runtime()
 
-    def resolve_owner_recording_media(self, owner_id: str, recording_id: UUID) -> str:
+    def resolve_owner_recording_media(self, owner_id: str, recording_id: UUID, variant: str = "") -> str:
         _, recording, session = self._owner_recording(owner_id, recording_id)
         if self._full_recording_expired(session):
             raise HTTPException(status_code=410, detail="Este partido completo venció después de 7 días")
         if recording.status != "available" or not recording.storage_key:
             raise HTTPException(status_code=404, detail="Partido todavía no disponible")
+        return self._recording_variant_key(recording, variant)
+
+    @staticmethod
+    def _recording_variant_key(recording: RecordingRecord, variant: str) -> str:
+        if variant == "1080p":
+            if recording.fallback_status != "available" or not recording.fallback_storage_key:
+                raise HTTPException(status_code=404, detail="La versión 1080p todavía se está preparando")
+            return recording.fallback_storage_key
         return recording.storage_key
+
+    @staticmethod
+    def _recording_keys(recording: RecordingRecord) -> list[str]:
+        return [key for key in (recording.storage_key, recording.fallback_storage_key) if key]
 
     @staticmethod
     def _full_recording_expired(session: SessionRecord, now: datetime | None = None) -> bool:
@@ -1245,8 +1279,8 @@ class LocalStore:
             if session is None or not self._full_recording_expired(session, current_time):
                 continue
             try:
-                if recording.storage_key:
-                    delete_object(recording.storage_key)
+                for key in self._recording_keys(recording):
+                    delete_object(key)
             except Exception:
                 continue
             self.recordings.pop(session_id, None)
@@ -1266,7 +1300,9 @@ class LocalStore:
         _, recording, _ = self._owner_recording(owner_id, recording_id)
         if recording.status == "processing":
             raise HTTPException(status_code=409, detail="Esperá a que el partido termine de subirse para eliminarlo")
-        return [recording.storage_key] if recording.storage_key else []
+        if recording.fallback_status == "processing":
+            raise HTTPException(status_code=409, detail="Esperá a que termine la versión 1080p para eliminarlo")
+        return self._recording_keys(recording)
 
     def delete_owner_recording(self, owner_id: str, recording_id: UUID) -> None:
         session_id, recording, session = self._owner_recording(owner_id, recording_id)
@@ -1510,6 +1546,13 @@ class LocalStore:
             "started_at": session.started_at,
             "recording_status": recording_status,
             "recording_path": f"/public/access/{access_token}/recording" if recording and recording.status == "available" and not recording_expired else None,
+            "recording_fallback_path": (
+                f"/public/access/{access_token}/recording?variant=1080p"
+                if recording and recording.status == "available" and not recording_expired
+                and recording.fallback_status == "available" and recording.fallback_storage_key
+                else None
+            ),
+            "recording_codec": (recording.video_codec or None) if recording else None,
             "recording_expires_at": session.ended_at + FULL_RECORDING_RETENTION if session.ended_at else None,
             "highlights": highlights,
         }
@@ -1521,7 +1564,9 @@ class LocalStore:
         field = next((item for item in self.fields if uuid5(NAMESPACE_URL, f"courtvision:field:{item['field_token']}") == field_id), None)
         return str(field["id"]) if field else ""
 
-    def resolve_player_media(self, access_token: str, highlight_id: UUID | None = None) -> tuple[SessionRecord, str]:
+    def resolve_player_media(
+        self, access_token: str, highlight_id: UUID | None = None, variant: str = "",
+    ) -> tuple[SessionRecord, str]:
         access = self._resolve_player_access(access_token)
         session_id = access.session_id
         session = self.sessions.get(session_id)
@@ -1533,7 +1578,7 @@ class LocalStore:
             recording = self.recordings.get(session.id)
             if recording is None or recording.status != "available":
                 raise HTTPException(status_code=404, detail="Partido completo todavía no disponible")
-            return session, recording.storage_key
+            return session, self._recording_variant_key(recording, variant)
         highlight = self.highlights.get(highlight_id)
         if highlight is None or highlight.session_id != session.id or highlight.status != "available" or not highlight.storage_key:
             raise HTTPException(status_code=404, detail="Highlight todavía no disponible")
@@ -1619,7 +1664,7 @@ class LocalStore:
         self._persist_runtime()
         return event_id, highlight_id
 
-    def lease_next_job(self) -> dict[str, object] | None:
+    def lease_next_job(self, lane: str = "main") -> dict[str, object] | None:
         now = datetime.now(timezone.utc)
         recovered = False
         for item in self.processing_jobs.values():
@@ -1633,11 +1678,33 @@ class LocalStore:
         if recovered:
             self._persist_runtime()
         # Highlights go out to players' phones: they never wait behind a full match.
-        pending = [item for item in self.processing_jobs.values() if item.status in {"queued", "retryable"}]
+        # The 1080p copy of a 4K match takes hours: it runs on its own lane so
+        # it never delays highlights or the next match.
+        pending = [
+            item for item in self.processing_jobs.values()
+            if item.status in {"queued", "retryable"}
+            and (item.job_type == FALLBACK_JOB) == (lane == "background")
+        ]
         job = next((item for item in pending if item.job_type != "watermark_recording"), None) or next(iter(pending), None)
         if job is None:
             return None
-        if job.job_type == "watermark_recording":
+        if job.job_type == FALLBACK_JOB:
+            recording = next((item for item in self.recordings.values() if item.id == job.resource_id), None)
+            if recording is None or recording.status != "available" or not recording.storage_key:
+                job.status = "failed"
+                job.last_error = "Partido no disponible"
+                if recording is not None:
+                    recording.fallback_status = ""
+                self._persist_runtime()
+                return None
+            payload = {
+                "source_storage_key": recording.storage_key,
+                "duration_seconds": 0,
+                "output_storage_key": f"recordings/{recording.id}-1080p.mp4",
+                "evolution_instance": None,
+                "delivery_recipients": [],
+            }
+        elif job.job_type == "watermark_recording":
             recording = next((item for item in self.recordings.values() if item.id == job.resource_id), None)
             if recording is None:
                 job.status = "failed"
@@ -1697,10 +1764,29 @@ class LocalStore:
             **payload,
         }
 
-    def complete_job(self, job_id: UUID, succeeded: bool, output_storage_key: str | None = None, error: str | None = None) -> None:
+    def complete_job(
+        self, job_id: UUID, succeeded: bool, output_storage_key: str | None = None,
+        error: str | None = None, video_codec: str | None = None,
+    ) -> None:
         job = self.processing_jobs.get(job_id)
         if job is None:
             raise HTTPException(status_code=404, detail="Job no encontrado")
+        if job.job_type == FALLBACK_JOB:
+            recording = next((item for item in self.recordings.values() if item.id == job.resource_id), None)
+            job.leased_at = None
+            if succeeded:
+                job.status = "succeeded"
+                job.last_error = None
+                if recording is not None and output_storage_key:
+                    recording.fallback_storage_key = output_storage_key
+                    recording.fallback_status = "available"
+            else:
+                job.status = "retryable" if job.attempts < 3 else "dead_letter"
+                job.last_error = error or "Procesamiento fallido"
+                if recording is not None and job.status == "dead_letter":
+                    recording.fallback_status = "failed"
+            self._persist_runtime()
+            return
         if job.job_type == "watermark_recording":
             recording = next((item for item in self.recordings.values() if item.id == job.resource_id), None)
             if recording is None:
@@ -1714,6 +1800,9 @@ class LocalStore:
                     recording.storage_key = output_storage_key
                     self.recordings_by_key[recording.storage_key] = recording.id
                 recording.status = "available"
+                recording.video_codec = (video_codec or "h264").strip().lower()
+                if recording.needs_fallback and recording.fallback_status not in {"processing", "available"}:
+                    self._enqueue_recording_fallback(recording)
             else:
                 job.status = "retryable" if job.attempts < 3 else "dead_letter"
                 job.last_error = error or "Procesamiento fallido"
@@ -1757,6 +1846,18 @@ class LocalStore:
                 href=f"/library?highlight={highlight.id}",
             )
         self._persist_runtime()
+
+    def _enqueue_recording_fallback(self, recording: RecordingRecord) -> None:
+        job_key = f"{FALLBACK_JOB}:{recording.id}"
+        existing_id = self.processing_jobs_by_key.get(job_key)
+        existing = self.processing_jobs.get(existing_id) if existing_id else None
+        if existing is not None and existing.status in {"queued", "retryable", "leased"}:
+            recording.fallback_status = "processing"
+            return
+        job = ProcessingJobRecord(uuid4(), FALLBACK_JOB, recording.id, job_key)
+        self.processing_jobs[job.id] = job
+        self.processing_jobs_by_key[job_key] = job.id
+        recording.fallback_status = "processing"
 
     def renew_job_lease(self, job_id: UUID) -> None:
         job = self.processing_jobs.get(job_id)
@@ -1840,9 +1941,9 @@ class StoreRegistry:
                 return tenant.mark_media_upload_available(storage_key, *args, **kwargs)
             return storage_call
         if name == "lease_next_job":
-            def lease():
+            def lease(lane: str = "main"):
                 for tenant in self._all_tenants():
-                    job = tenant.lease_next_job()
+                    job = tenant.lease_next_job(lane)
                     if job is not None:
                         return job
                 return None

@@ -2,7 +2,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from clipping.highlight_processor import ClipRequest, WatermarkRequest, assemble_highlight, watermark_recording
+from clipping.highlight_processor import (
+    ClipRequest,
+    WatermarkRequest,
+    assemble_highlight,
+    published_video_codec,
+    transcode_recording_fallback,
+    video_codec,
+    watermark_recording,
+)
 from delivery.evolution_client import EvolutionApiClient
 from delivery.outbox import DeliveryOutbox, DeliveryItem
 from storage.media_repository import MediaRepository
@@ -19,21 +27,37 @@ class HighlightWorker:
         self.watermark_path = watermark_path or Path(__file__).resolve().parents[2] / "assets" / "vivoo-watermark.png"
         self.delivery_outbox = DeliveryOutbox(media_root / ".vivoo-delivery-outbox.sqlite3")
         self.burn_recording_watermark = burn_recording_watermark
-        self.active_job_id: str | None = None
+        # One job per lane: "main" (highlights, full matches) and "background"
+        # (1080p copies of 4K matches, which can take hours).
+        self.active_jobs: dict[str, str] = {}
 
-    def process_once(self) -> bool:
-        delivery = self.delivery_outbox.claim_next()
-        if delivery is not None:
-            self._deliver_once(delivery)
-            return True
-        job = self.api.lease_next_job()
+    @property
+    def active_job_id(self) -> str | None:
+        return self.active_jobs.get("main")
+
+    @property
+    def active_job_ids(self) -> list[str]:
+        return list(self.active_jobs.values())
+
+    def process_once(self, lane: str = "main") -> bool:
+        if lane == "main":
+            delivery = self.delivery_outbox.claim_next()
+            if delivery is not None:
+                self._deliver_once(delivery)
+                return True
+            job = self.api.lease_next_job()
+        else:
+            job = self.api.lease_next_job(lane)
         if job is None:
             return False
         job_id = job["job_id"]
-        self.active_job_id = str(job_id)
+        self.active_jobs[lane] = str(job_id)
         resource_id = job.get("resource_id", job_id)
         job_type = str(job.get("job_type") or "assemble_highlight")
-        label = "partido" if job_type == "watermark_recording" else "highlight"
+        label = {
+            "watermark_recording": "partido",
+            "fallback_recording": "partido 1080p",
+        }.get(job_type, "highlight")
         print(f"Processing {label} {resource_id} (attempt {job.get('attempts', 1)})", flush=True)
         source_key = job.get("source_storage_key")
         source_path: Path | None = None
@@ -41,13 +65,26 @@ class HighlightWorker:
         try:
             if not source_key:
                 raise RuntimeError("Highlight no tiene media fuente")
-            source_path = self.media.materialize(source_key)
+            # The background lane works on its own local copy so the main lane
+            # can clean up the published file without touching it.
+            source_path = (
+                self.media.materialize_private(source_key, lane)
+                if lane != "main" else self.media.materialize(source_key)
+            )
             if not source_path.is_file():
                 raise FileNotFoundError(f"Media fuente no encontrada: {source_key}")
             output_key = job["output_storage_key"]
             output_path = self.media.working_path(output_key)
+            published_codec: str | None = None
             if job_type == "watermark_recording":
+                try:
+                    source_codec = video_codec(source_path)
+                except Exception:
+                    source_codec = ""
                 watermark_recording(WatermarkRequest(source_path, output_path, self.watermark_path), self.burn_recording_watermark)
+                published_codec = published_video_codec(source_codec, self.burn_recording_watermark)
+            elif job_type == "fallback_recording":
+                transcode_recording_fallback(WatermarkRequest(source_path, output_path, self.watermark_path))
             elif job_type == "assemble_highlight":
                 assemble_highlight(ClipRequest(
                     source_path, output_path, 0, max(1, int(job["duration_seconds"])), self.watermark_path,
@@ -57,7 +94,10 @@ class HighlightWorker:
             self.media.publish(output_key, output_path)
             if job_type == "assemble_highlight":
                 self._enqueue_deliveries(job)
-            self.api.complete_job(job_id, True, output_key)
+            if published_codec is not None:
+                self.api.complete_job(job_id, True, output_key, video_codec=published_codec)
+            else:
+                self.api.complete_job(job_id, True, output_key)
             if job_type == "watermark_recording" and source_key != output_key:
                 try:
                     self.media.delete(source_key)
@@ -69,7 +109,7 @@ class HighlightWorker:
             self.api.complete_job(job_id, False, error=str(error))
         finally:
             self.media.release(*(path for path in (source_path, output_path) if path is not None))
-            self.active_job_id = None
+            self.active_jobs.pop(lane, None)
         return True
 
     def _enqueue_deliveries(self, job: dict) -> None:
