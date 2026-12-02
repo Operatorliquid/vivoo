@@ -128,6 +128,10 @@ class RecordingRecord:
     video_codec: str = ""
     fallback_storage_key: str = ""
     fallback_status: str = ""
+    # Progressive upload: the match arrives in chunks while it is played and
+    # the worker joins them (``storage_key`` is a placeholder until then).
+    chunk_keys: list[str] = field(default_factory=list)
+    rotation_degrees: int = 0
 
     @property
     def needs_fallback(self) -> bool:
@@ -170,6 +174,10 @@ class LocalStore:
         self.highlights: dict[UUID, HighlightRecord] = {}
         self.recordings: dict[UUID, RecordingRecord] = {}
         self.recordings_by_key: dict[str, UUID] = {}
+        # Progressive upload of full matches: chunk key -> (session, index) and
+        # the chunks already stored, per session and index.
+        self.chunk_reservations: dict[str, tuple[UUID, int]] = {}
+        self.recording_chunks: dict[UUID, dict[int, str]] = {}
         self.processing_jobs: dict[UUID, ProcessingJobRecord] = {}
         self.processing_jobs_by_key: dict[str, UUID] = {}
         self.events_by_key: dict[str, tuple[UUID, UUID]] = {}
@@ -290,9 +298,15 @@ class LocalStore:
                     "id": str(item.id), "session_id": str(item.session_id), "storage_key": item.storage_key,
                     "status": item.status, "video_codec": item.video_codec,
                     "fallback_storage_key": item.fallback_storage_key, "fallback_status": item.fallback_status,
+                    "chunk_keys": list(item.chunk_keys), "rotation_degrees": item.rotation_degrees,
                 }
                 for item in self.recordings.values()
             ],
+            "chunk_reservations": {key: [str(value[0]), value[1]] for key, value in self.chunk_reservations.items()},
+            "recording_chunks": {
+                str(session_id): {str(index): key for index, key in chunks.items()}
+                for session_id, chunks in self.recording_chunks.items()
+            },
             "processing_jobs": [
                 {
                     "id": str(item.id), "job_type": item.job_type, "resource_id": str(item.resource_id),
@@ -378,10 +392,19 @@ class LocalStore:
                 UUID(str(item["id"])), UUID(str(item["session_id"])), str(item["storage_key"]),
                 str(item.get("status", "processing")), str(item.get("video_codec") or ""),
                 str(item.get("fallback_storage_key") or ""), str(item.get("fallback_status") or ""),
+                [str(key) for key in item.get("chunk_keys") or []], int(item.get("rotation_degrees") or 0),
             )
             for item in payload.get("recordings", [])
         }
         self.recordings_by_key = {item.storage_key: item.id for item in self.recordings.values()}
+        self.chunk_reservations = {
+            str(key): (UUID(str(value[0])), int(value[1]))
+            for key, value in dict(payload.get("chunk_reservations", {})).items()
+        }
+        self.recording_chunks = {
+            UUID(str(session_id)): {int(index): str(key) for index, key in dict(chunks).items()}
+            for session_id, chunks in dict(payload.get("recording_chunks", {})).items()
+        }
         self.processing_jobs = {
             UUID(str(item["id"])): ProcessingJobRecord(
                 UUID(str(item["id"])), str(item["job_type"]), UUID(str(item["resource_id"])), str(item["idempotency_key"]),
@@ -1362,6 +1385,24 @@ class LocalStore:
                 field_id=field_id, session_id=session.id,
             )
             deleted += 1
+        # Chunks of matches that were finally uploaded whole (or never
+        # finished) are removed once the match would have expired anyway.
+        for session_id, chunks in list(self.recording_chunks.items()):
+            session = self.sessions.get(session_id)
+            recording = self.recordings.get(session_id)
+            if recording is not None and recording.chunk_keys:
+                continue
+            if session is not None and not self._full_recording_expired(session, current_time):
+                continue
+            try:
+                for key in chunks.values():
+                    delete_object(key)
+            except Exception:
+                continue
+            for key in chunks.values():
+                self.chunk_reservations.pop(key, None)
+            self.recording_chunks.pop(session_id, None)
+            deleted += 1
         if deleted:
             self._persist_runtime()
         return deleted
@@ -1655,6 +1696,16 @@ class LocalStore:
         return session, highlight.storage_key
 
     def register_media_upload(self, request: PresignUploadRequest) -> None:
+        if request.media_type == "recording_chunk":
+            if request.session_id not in self.sessions:
+                raise HTTPException(status_code=404, detail="Sesión no encontrada")
+            if request.part_index is None:
+                raise HTTPException(status_code=422, detail="Falta el número de parte del partido")
+            key = f"sessions/{request.session_id}/recording_chunk/{request.checksum}"
+            if self.chunk_reservations.get(key) != (request.session_id, request.part_index):
+                self.chunk_reservations[key] = (request.session_id, request.part_index)
+                self._persist_runtime()
+            return
         if request.media_type != "recording":
             return
         if request.session_id not in self.sessions:
@@ -1677,6 +1728,14 @@ class LocalStore:
                 self._persist_runtime()
 
     def mark_media_upload_available(self, storage_key: str) -> None:
+        chunk = self.chunk_reservations.get(storage_key)
+        if chunk is not None:
+            session_id, index = chunk
+            chunks = self.recording_chunks.setdefault(session_id, {})
+            if chunks.get(index) != storage_key:
+                chunks[index] = storage_key
+                self._persist_runtime()
+            return
         recording_id = self.recordings_by_key.get(storage_key)
         if recording_id is None:
             return
@@ -1690,6 +1749,35 @@ class LocalStore:
                 recording.status = "processing"
                 self._persist_runtime()
                 return
+
+    def finalize_progressive_recording(self, session_id: UUID, chunk_count: int, rotation_degrees: int = 0) -> dict[str, object]:
+        """Join the chunks uploaded during the match into the full recording."""
+        if session_id not in self.sessions:
+            raise HTTPException(status_code=404, detail="Sesión no encontrada")
+        current = self.recordings.get(session_id)
+        if current is not None:
+            # Already finalized (a retried request) or uploaded whole.
+            return {"recording_id": str(current.id), "status": current.status}
+        chunks = self.recording_chunks.get(session_id, {})
+        missing = [index for index in range(chunk_count) if index not in chunks]
+        if missing:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Faltan {len(missing)} partes del partido (primera: {missing[0]})",
+            )
+        recording = RecordingRecord(
+            uuid4(), session_id, f"sessions/{session_id}/recording/progressive",
+            chunk_keys=[chunks[index] for index in range(chunk_count)],
+            rotation_degrees=rotation_degrees,
+        )
+        self.recordings[session_id] = recording
+        self.recordings_by_key[recording.storage_key] = recording.id
+        job_key = f"watermark_recording:{recording.id}"
+        job = ProcessingJobRecord(uuid4(), "watermark_recording", recording.id, job_key)
+        self.processing_jobs[job.id] = job
+        self.processing_jobs_by_key[job_key] = job.id
+        self._persist_runtime()
+        return {"recording_id": str(recording.id), "status": recording.status}
 
     def create_event(self, session_id: UUID, request: CaptureEventRequest, idem_key: str):
         if session_id not in self.sessions:
@@ -1797,6 +1885,9 @@ class LocalStore:
                 "evolution_instance": None,
                 "delivery_recipients": [],
             }
+            if recording.chunk_keys:
+                payload["source_chunk_keys"] = list(recording.chunk_keys)
+                payload["rotation_degrees"] = recording.rotation_degrees
         else:
             highlight = self.highlights.get(job.resource_id)
             if highlight is None:
@@ -1874,6 +1965,12 @@ class LocalStore:
                     self.recordings_by_key[recording.storage_key] = recording.id
                 recording.status = "available"
                 recording.video_codec = (video_codec or "h264").strip().lower()
+                if recording.chunk_keys:
+                    # The worker deleted the chunks once the match was joined.
+                    for key in recording.chunk_keys:
+                        self.chunk_reservations.pop(key, None)
+                    recording.chunk_keys = []
+                    self.recording_chunks.pop(recording.session_id, None)
                 if recording.needs_fallback and recording.fallback_status not in {"processing", "available"}:
                     self._enqueue_recording_fallback(recording)
             else:
@@ -2019,13 +2116,16 @@ class StoreRegistry:
                         return getattr(tenant, name)(access_token, *args, **kwargs)
                 raise HTTPException(status_code=404, detail="Acceso privado no encontrado")
             return access_call
-        if name in {"create_event"}:
+        if name in {"create_event", "finalize_progressive_recording"}:
             return lambda session_id, *args, **kwargs: getattr(self._tenant_for_session(session_id), name)(session_id, *args, **kwargs)
         if name == "register_media_upload":
             return lambda request, *args, **kwargs: self._tenant_for_session(request.session_id).register_media_upload(request, *args, **kwargs)
         if name == "mark_media_upload_available":
             def storage_call(storage_key, *args, **kwargs):
-                tenant = next((item for item in self._all_tenants() if storage_key in item.recordings_by_key), primary)
+                tenant = next((
+                    item for item in self._all_tenants()
+                    if storage_key in item.recordings_by_key or storage_key in item.chunk_reservations
+                ), primary)
                 return tenant.mark_media_upload_available(storage_key, *args, **kwargs)
             return storage_call
         if name == "lease_next_job":

@@ -219,10 +219,17 @@ class LocalRecorder:
             raise RuntimeError("FFmpeg no generó el clip del momento")
         return output_path
 
-    def stop(self) -> Path | None:
+    def stop(self, before_cleanup: Callable[[list[Path]], None] | None = None) -> Path | None:
         if self.process is None:
             return None
         self._terminate_process()
+        if before_cleanup is not None and self.preserve_full_recording:
+            # Last look at the finished segments (progressive upload) before
+            # they are assembled and removed. Never blocks the stop.
+            try:
+                before_cleanup(self.segment_files())
+            except Exception:
+                pass
         output_path: Path | None = None
         session_root = self.session_dir.parent if self.session_dir else None
         if self.preserve_full_recording and self.session_id:

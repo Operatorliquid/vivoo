@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import json
 import subprocess
 import threading
@@ -18,10 +19,11 @@ from inference.yolo_pose import YoloPoseDetector
 from local.live_frames import LiveFrames
 from local.outbox import EventOutbox
 from local.state import StateStore
+from runtime.progressive import ProgressiveRecording
 from runtime.replays import LocalReplays
 
 
-AGENT_VERSION = "0.9.12"
+AGENT_VERSION = "0.9.13"
 
 # Below this rate a one-second gesture can fall between analysed frames.
 DETECTOR_MIN_FPS = 2.5
@@ -45,6 +47,7 @@ class LocalAgentRuntime:
         self.probe = RtspProbe()
         self.recorder = LocalRecorder(config.resolved_storage_dir)
         self.replays = LocalReplays(config.resolved_storage_dir)
+        self.progressive = ProgressiveRecording(config.resolved_storage_dir)
         self.api = AgentApiClient(config.cloud_api_url, config.agent_token) if config.agent_token else None
         self.live_frames = LiveFrames()
         self.gesture_monitor = self._build_gesture_monitor()
@@ -246,6 +249,10 @@ class LocalAgentRuntime:
                     "recorder_restarts": self._recording_failures,
                     "pending_uploads": self.outbox.pending_media_count(),
                     "recovered_recordings": int(snapshot.get("recovered_recordings") or 0),
+                    "progressive_chunks": (
+                        self.progressive.progress(str(recording_session_id))["next_index"]
+                        if recording_session_id else 0
+                    ),
                     "detector_stream": "sub" if self._detector_on_substream() else "main",
                     "last_error": str(snapshot.get("last_error") or "")[:240] or None,
                     "recorder_log": (self.recorder.last_error() or None) if hasattr(self.recorder, "last_error") else None,
@@ -310,7 +317,7 @@ class LocalAgentRuntime:
         with self._recording_lock:
             recording_session_id = self.state.snapshot().get("recording_session_id")
             try:
-                output_path = self.recorder.stop()
+                output_path = self._stop_recorder(recording_session_id)
                 if output_path is None and recording_session_id:
                     # The recorder object lost its process (app restart); the
                     # segments on disk are still assembled and uploaded.
@@ -319,10 +326,10 @@ class LocalAgentRuntime:
                 self.state.update(recording=False, recording_session_id=None, last_error=f"No se pudo finalizar la grabación: {error}")
                 return
             self.state.update(recording=False, recording_session_id=None)
-            if output_path and output_path.exists():
-                self._queue_recording_upload(output_path, recording_session_id)
+            if recording_session_id and self._queue_finished_recording(output_path, str(recording_session_id)):
                 upload_queued = True
-                self.state.update(last_replay_session_id=str(recording_session_id))
+                if output_path and output_path.exists():
+                    self.state.update(last_replay_session_id=str(recording_session_id))
                 self.prune_replays()
         if upload_queued:
             threading.Thread(
@@ -387,6 +394,11 @@ class LocalAgentRuntime:
         )
         if not segments:
             return None
+        if self.progressive.active(session_id):
+            # Part of this match is already on the server: send the rest.
+            self._queue_chunks(session_id, self.progressive.cut(
+                session_id, segments, final=True, rotation_degrees=self.config.pose_rotation_degrees,
+            ))
         output_path = self.config.resolved_storage_dir / "recordings" / f"session-{session_id}.mp4"
         previous_rotation = self.recorder.rotation_degrees
         if not self.recorder.running:
@@ -423,8 +435,11 @@ class LocalAgentRuntime:
                 except (ValueError, OSError, subprocess.SubprocessError) as error:
                     self.state.update(last_error=f"Recuperando partido {session_id[:8]}: {error}")
                     continue
-                if output and f"recording:{session_id}" not in queued:
-                    self._queue_recording_upload(output, session_id)
+                if (
+                    f"recording:{session_id}" not in queued
+                    and f"recording_finalize:{session_id}" not in queued
+                    and self._queue_finished_recording(output, session_id)
+                ):
                     recovered += 1
         if recovered:
             self.state.update(recovered_recordings=recovered)
@@ -437,6 +452,110 @@ class LocalAgentRuntime:
             self.replays.prune(protected=pending)
         except OSError as error:
             self.state.update(last_error=f"Limpieza de repeticiones: {error}")
+
+    # -- Progressive upload ----------------------------------------------------
+    # The match goes up in one-minute chunks while it is played (see
+    # runtime/progressive.py); the end of the match only sends the last one.
+
+    PROGRESSIVE_CUT_SECONDS = 30.0
+    FINALIZE_ATTEMPTS_BEFORE_WHOLE_UPLOAD = 5
+
+    def _stop_recorder(self, session_id: object) -> Path | None:
+        stop = self.recorder.stop
+        try:
+            accepts_hook = "before_cleanup" in inspect.signature(stop).parameters
+        except (TypeError, ValueError):
+            accepts_hook = False
+        if not session_id or not accepts_hook:
+            return stop()
+        rotation = getattr(self.recorder, "rotation_degrees", 0)
+
+        def send_the_rest(segments: list[Path]) -> None:
+            if self.progressive.progress(str(session_id))["disabled"]:
+                return
+            self._queue_chunks(str(session_id), self.progressive.cut(
+                str(session_id), segments, final=True, rotation_degrees=rotation,
+            ))
+
+        return stop(before_cleanup=send_the_rest)
+
+    def _queue_chunks(self, session_id: str, chunks: list[tuple[int, Path]]) -> None:
+        for index, path in chunks:
+            self.outbox.enqueue_media(
+                upload_id=f"recording_chunk:{session_id}:{index}",
+                session_id=session_id,
+                media_type="recording_chunk",
+                content_type="video/mp2t",
+                local_source_path=path,
+            )
+        if chunks:
+            self.state.update(queued_uploads=self.outbox.pending_media_count())
+
+    def _queue_finished_recording(self, output_path: Path | None, session_id: str) -> bool:
+        """Queue what completes the match on the server; True if anything was queued."""
+        if self.progressive.active(session_id):
+            local = output_path if output_path and output_path.exists() else self.progress_marker(session_id)
+            self.outbox.enqueue_media(
+                upload_id=f"recording_finalize:{session_id}",
+                session_id=session_id,
+                media_type="recording_finalize",
+                content_type="application/json",
+                local_source_path=local,
+            )
+            self.progressive.mark_finalized(session_id)
+            self.state.update(queued_uploads=self.outbox.pending_media_count())
+            return True
+        if output_path and output_path.exists():
+            self._queue_recording_upload(output_path, session_id)
+            return True
+        return False
+
+    def progress_marker(self, session_id: str) -> Path:
+        return self.progressive.session_dir(session_id) / "progress.json"
+
+    def cut_progressive_chunks(self) -> int:
+        with self._recording_lock:
+            session_id = getattr(self.recorder, "session_id", None)
+            if not session_id or not self.recorder.running or not hasattr(self.recorder, "segment_files"):
+                return 0
+            chunks = self.progressive.cut(
+                str(session_id), self.recorder.segment_files(), final=False,
+                rotation_degrees=getattr(self.recorder, "rotation_degrees", 0),
+            )
+            self._queue_chunks(str(session_id), chunks)
+        return len(chunks)
+
+    def watch_progressive_upload(self) -> None:
+        while not self._stop.wait(self.PROGRESSIVE_CUT_SECONDS):
+            try:
+                if self.cut_progressive_chunks():
+                    self.flush_media_outbox()
+            except Exception as error:  # never stops: worst case the match goes up whole
+                self.state.update(last_error=f"Subida progresiva: {error}")
+
+    def _finalize_progressive(self, item: dict) -> None:
+        session_id = str(item["session_id"])
+        progress = self.progressive.progress(session_id)
+        try:
+            self.api.finalize_progressive_recording(
+                UUID(session_id), progress["next_index"], progress["rotation_degrees"],
+            )
+        except AgentApiError as error:
+            local = Path(str(item["local_source_path"]))
+            if (
+                str(error).startswith("409")
+                and int(item.get("attempts") or 0) + 1 >= self.FINALIZE_ATTEMPTS_BEFORE_WHOLE_UPLOAD
+                and local.suffix == ".mp4" and local.is_file()
+            ):
+                # The server is missing chunks it will never get: upload the
+                # whole match instead, as before.
+                self._queue_recording_upload(local, session_id)
+                self.outbox.mark_media_sent(str(item["upload_id"]))
+                self.progressive.remove(session_id)
+                return
+            raise
+        self.outbox.mark_media_sent(str(item["upload_id"]))
+        self.progressive.remove(session_id)
 
     def _queue_recording_upload(self, recording_path: Path, session_id: object) -> None:
         if not session_id:
@@ -463,14 +582,34 @@ class LocalAgentRuntime:
             self.state.update(queued_uploads=self.outbox.pending_media_count())
             return False
         uploaded_any = False
-        for item in self.outbox.pending_media():
+        seen: set[str] = set()
+        # Items queued while this flush runs (the last chunk and the end of a
+        # match) are sent in the same pass instead of waiting for the next one.
+        while batch := [item for item in self.outbox.pending_media() if str(item["upload_id"]) not in seen]:
+            seen.update(str(item["upload_id"]) for item in batch)
+            if not self._flush_media_batch(batch):
+                return uploaded_any
+            uploaded_any = True
+        return uploaded_any
+
+    def _flush_media_batch(self, batch: list[dict]) -> bool:
+        """Send ``batch`` in order; False at the first failure (retried later)."""
+        for item in batch:
             upload_id = str(item["upload_id"])
             source_path = Path(str(item["local_source_path"]))
+            media_type = str(item["media_type"])
             try:
+                if media_type == "recording_finalize":
+                    self._finalize_progressive(item)
+                    self.prune_replays()
+                    self.state.update(queued_uploads=self.outbox.pending_media_count(), last_error=None)
+                    continue
                 if not source_path.is_file():
                     raise ValueError("El archivo local pendiente ya no existe")
+                part_index = int(upload_id.rsplit(":", 1)[1]) if media_type == "recording_chunk" else None
                 upload = self.api.upload_resumable(
-                    UUID(str(item["session_id"])), str(item["media_type"]), str(item["content_type"]), source_path,
+                    UUID(str(item["session_id"])), media_type, str(item["content_type"]), source_path,
+                    **({"part_index": part_index} if part_index is not None else {}),
                 )
                 storage_key = str(upload["storage_key"])
                 self.outbox.set_media_storage_key(upload_id, storage_key)
@@ -480,7 +619,6 @@ class LocalAgentRuntime:
                     self.prune_replays()
                 else:
                     source_path.unlink(missing_ok=True)
-                uploaded_any = True
                 self.state.update(
                     last_uploaded_recording=storage_key,
                     queued_uploads=self.outbox.pending_media_count(),
@@ -492,8 +630,8 @@ class LocalAgentRuntime:
                     queued_uploads=self.outbox.pending_media_count(),
                     last_error=f"Subida pendiente: {error}",
                 )
-                return uploaded_any
-        return uploaded_any
+                return False
+        return True
 
     def _queue_event_with_media(self, event: NormalizedCaptureEvent, seconds: int = 30) -> None:
         with self._recording_lock:
@@ -804,6 +942,7 @@ class LocalAgentRuntime:
 
     def run_background(self) -> None:
         threading.Thread(target=self.watch_recording, name="recording-watchdog", daemon=True).start()
+        threading.Thread(target=self.watch_progressive_upload, name="progressive-upload", daemon=True).start()
         try:
             self.recover_orphaned_recordings()
         except Exception as error:

@@ -395,3 +395,74 @@ def test_deleted_match_is_not_reported_as_missing() -> None:
     store._activity(f'recording:x:deleted', 'recording', 'warning', 'Partido eliminado', 'Cancha', datetime.now(timezone.utc), session_id=session_id)
     store.check_missing_recordings()
     assert all(item['id'] != f'recording-missing:{session_id}' for item in store.notifications)
+
+
+def test_progressive_recording_joins_chunks_uploaded_during_the_match() -> None:
+    session = client.post('/public/fields/field-01/sessions', json={
+        'display_name': 'Progresiva',
+        'phone_e164': '+5491155550178',
+        'recording_consent': True,
+        'messaging_consent': False,
+    }, headers={'Idempotency-Key': 'progressive-recording-session'})
+    session_id = UUID(session.json()['session_id'])
+    headers = {'Authorization': 'Bearer courtvision-local-agent'}
+    keys = []
+    for index, letter in enumerate('cd'):
+        request = PresignUploadRequest(
+            session_id=session_id, media_type='recording_chunk', content_type='video/mp2t',
+            size_bytes=10, checksum=letter * 64, part_index=index,
+        )
+        store.register_media_upload(request)
+        keys.append(f'sessions/{session_id}/recording_chunk/{letter * 64}')
+
+    store.mark_media_upload_available(keys[0])
+    missing = client.post(f'/agent/sessions/{session_id}/recording/finalize', json={'chunk_count': 2}, headers=headers)
+    assert missing.status_code == 409
+    assert session_id not in store.recordings
+
+    store.mark_media_upload_available(keys[1])
+    done = client.post(
+        f'/agent/sessions/{session_id}/recording/finalize', json={'chunk_count': 2, 'rotation_degrees': 180}, headers=headers,
+    )
+    again = client.post(f'/agent/sessions/{session_id}/recording/finalize', json={'chunk_count': 2}, headers=headers)
+    assert done.status_code == 200
+    assert again.json()['recording_id'] == done.json()['recording_id']
+    recording = store.recordings[session_id]
+    assert recording.status == 'processing'
+
+    job = store.lease_next_job()
+    while job is not None and job['job_type'] != 'watermark_recording':
+        store.complete_job(UUID(job['job_id']), True, job['output_storage_key'])
+        job = store.lease_next_job()
+    assert job is not None
+    assert job['source_chunk_keys'] == keys
+    assert job['rotation_degrees'] == 180
+    store.complete_job(UUID(job['job_id']), True, job['output_storage_key'], video_codec='hevc')
+    assert recording.status == 'available'
+    assert recording.chunk_keys == []
+    assert session_id not in store.recording_chunks
+    assert all(key not in store.chunk_reservations for key in keys)
+
+
+def test_leftover_chunks_are_deleted_once_the_match_expires() -> None:
+    session = client.post('/public/fields/field-01/sessions', json={
+        'display_name': 'Sobrantes',
+        'phone_e164': '+5491155550179',
+        'recording_consent': True,
+        'messaging_consent': False,
+    }, headers={'Idempotency-Key': 'leftover-chunks-session'})
+    session_id = UUID(session.json()['session_id'])
+    request = PresignUploadRequest(
+        session_id=session_id, media_type='recording_chunk', content_type='video/mp2t',
+        size_bytes=10, checksum='e' * 64, part_index=0,
+    )
+    store.register_media_upload(request)
+    key = f'sessions/{session_id}/recording_chunk/{"e" * 64}'
+    store.mark_media_upload_available(key)
+    store.sessions[session_id].ended_at = datetime.now(timezone.utc) - timedelta(days=8)
+    deleted: list[str] = []
+
+    store.purge_expired_recordings(deleted.append)
+
+    assert key in deleted
+    assert session_id not in store.recording_chunks

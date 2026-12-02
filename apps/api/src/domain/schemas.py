@@ -124,10 +124,19 @@ class EventAcceptedResponse(BaseModel):
 
 class PresignUploadRequest(BaseModel):
     session_id: UUID
-    media_type: Literal["segment", "recording", "highlight_source"]
+    media_type: Literal["segment", "recording", "recording_chunk", "highlight_source"]
     content_type: str
     size_bytes: int = Field(gt=0)
     checksum: str = Field(pattern=r"^[a-f0-9]{64}$")
+    # Position of a ``recording_chunk`` inside its match (0-based).
+    part_index: int | None = Field(default=None, ge=0, le=20000)
+
+
+class ProgressiveRecordingFinalizeRequest(BaseModel):
+    """The agent uploaded the whole match in chunks while it was played."""
+
+    chunk_count: int = Field(gt=0, le=20000)
+    rotation_degrees: Literal[0, 90, 180, 270] = 0
 
 
 class PresignUploadResponse(BaseModel):

@@ -135,3 +135,48 @@ def test_background_lane_builds_the_1080p_copy_without_touching_deliveries(tmp_p
     assert source.exists()  # the published 4K match is never deleted by its copy
     assert worker.delivery_outbox.pending_count() == 1
     assert worker.active_job_ids == []
+
+
+def test_progressive_recording_is_joined_from_its_chunks(tmp_path: Path):
+    import shutil
+    import subprocess
+
+    import pytest
+
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg no disponible")
+    keys = []
+    for index in range(3):
+        key = f"sessions/one/recording_chunk/{index}"
+        path = tmp_path / key
+        path.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run([
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+            "-i", "testsrc=size=320x240:rate=10", "-t", "2", "-c:v", "libx264",
+            "-f", "mpegts", str(path),
+        ], check=True)
+        keys.append(key)
+    api = FakeApi()
+    api.lease_next_job = lambda: {
+        "job_id": "00000000-0000-0000-0000-000000000009",
+        "job_type": "watermark_recording",
+        "resource_id": "00000000-0000-0000-0000-000000000010",
+        "source_storage_key": "sessions/one/recording/progressive",
+        "source_chunk_keys": keys,
+        "rotation_degrees": 0,
+        "output_storage_key": "recordings/one.mp4",
+        "duration_seconds": 0,
+    }
+
+    assert HighlightWorker(api, tmp_path).process_once() is True
+
+    assert api.completed[0][1] is True, api.completed
+    output = tmp_path / "recordings/one.mp4"
+    duration = float(subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(output)],
+        check=True, capture_output=True, text=True,
+    ).stdout)
+    assert 5.5 <= duration <= 6.5
+    # The chunks are removed once the match is published.
+    assert not any((tmp_path / key).exists() for key in keys)
+    assert not (tmp_path / "recordings/00000000-0000-0000-0000-000000000010.joined.mp4").exists()

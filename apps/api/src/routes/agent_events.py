@@ -9,6 +9,7 @@ from domain.schemas import (
     HeartbeatRequest,
     PresignUploadRequest,
     PresignUploadResponse,
+    ProgressiveRecordingFinalizeRequest,
     ResumableUploadCompleteRequest,
     ResumableUploadResponse,
 )
@@ -88,6 +89,14 @@ def complete_resumable_upload(upload_id: str, payload: ResumableUploadCompleteRe
         raise HTTPException(status_code=403, detail="La subida pertenece a otra cámara")
     media_storage.complete_resumable(upload_id, payload.storage_key, payload.size_bytes, payload.checksum)
     store.mark_media_upload_available(payload.storage_key)
+
+
+@router.post("/sessions/{session_id}/recording/finalize")
+def finalize_progressive_recording(
+    session_id: UUID, payload: ProgressiveRecordingFinalizeRequest, agent: dict[str, str] = Depends(get_current_agent),
+):
+    store.assert_agent_session(agent["camera_id"], session_id)
+    return store.finalize_progressive_recording(session_id, payload.chunk_count, payload.rotation_degrees)
 
 
 @router.put("/dev/uploads/{storage_path:path}", include_in_schema=False, status_code=204)

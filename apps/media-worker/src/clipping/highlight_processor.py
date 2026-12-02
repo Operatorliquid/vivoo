@@ -278,6 +278,40 @@ def watermark_recording(request: WatermarkRequest, burn_watermark: bool = False)
     return request.output_path
 
 
+def build_join_chunks_command(list_path: Path, output_path: Path, rotation_degrees: int = 0) -> list[str]:
+    """Join the chunks of a progressively uploaded match without re-encoding."""
+    return [
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "concat", "-safe", "0",
+        *(["-display_rotation:v:0", str(rotation_degrees)] if rotation_degrees else []),
+        "-i", str(list_path),
+        "-map", "0:v:0", "-map", "0:a?", "-c", "copy", str(output_path),
+    ]
+
+
+def join_recording_chunks(chunk_paths: list[Path], output_path: Path, rotation_degrees: int = 0) -> Path:
+    """Rebuild the full match from the chunks the club PC uploaded while it was played."""
+    if not chunk_paths:
+        raise ValueError("El partido no tiene partes para unir")
+    missing = [path for path in chunk_paths if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(f"Falta una parte del partido: {missing[0].name}")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    list_path = output_path.with_suffix(".chunks.txt")
+    list_path.write_text(
+        "".join("file '" + str(path.resolve()).replace("'", "'\\''") + "'\n" for path in chunk_paths),
+        encoding="utf-8",
+    )
+    try:
+        # Copy only: about a minute for a 4K match, whatever its length.
+        _run(build_join_chunks_command(list_path, output_path, rotation_degrees), 1800, "las partes del partido")
+    finally:
+        list_path.unlink(missing_ok=True)
+    if not output_path.is_file() or output_path.stat().st_size == 0:
+        raise RuntimeError("FFmpeg no generó el partido a partir de sus partes")
+    return output_path
+
+
 def transcode_recording_fallback(request: WatermarkRequest) -> Path:
     """Build the 1080p H.264 copy of a 4K H.265 match (runs in the background)."""
     request.output_path.parent.mkdir(parents=True, exist_ok=True)

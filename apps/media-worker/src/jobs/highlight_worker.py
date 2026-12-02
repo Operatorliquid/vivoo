@@ -6,6 +6,7 @@ from clipping.highlight_processor import (
     ClipRequest,
     WatermarkRequest,
     assemble_highlight,
+    join_recording_chunks,
     published_video_codec,
     transcode_recording_fallback,
     video_codec,
@@ -60,17 +61,31 @@ class HighlightWorker:
         }.get(job_type, "highlight")
         print(f"Processing {label} {resource_id} (attempt {job.get('attempts', 1)})", flush=True)
         source_key = job.get("source_storage_key")
+        chunk_keys = [str(key) for key in job.get("source_chunk_keys") or []]
         source_path: Path | None = None
         output_path: Path | None = None
+        joined_path: Path | None = None
         try:
             if not source_key:
                 raise RuntimeError("Highlight no tiene media fuente")
-            # The background lane works on its own local copy so the main lane
-            # can clean up the published file without touching it.
-            source_path = (
-                self.media.materialize_private(source_key, lane)
-                if lane != "main" else self.media.materialize(source_key)
-            )
+            if chunk_keys:
+                # Uploaded in chunks while it was played: join them first.
+                joined_path = self.media.working_path(f"recordings/{resource_id}.joined.mp4")
+                chunk_paths: list[Path] = []
+                try:
+                    for key in chunk_keys:
+                        chunk_paths.append(self.media.materialize(key))
+                    join_recording_chunks(chunk_paths, joined_path, int(job.get("rotation_degrees") or 0))
+                finally:
+                    self.media.release(*chunk_paths)
+                source_path = joined_path
+            else:
+                # The background lane works on its own local copy so the main
+                # lane can clean up the published file without touching it.
+                source_path = (
+                    self.media.materialize_private(source_key, lane)
+                    if lane != "main" else self.media.materialize(source_key)
+                )
             if not source_path.is_file():
                 raise FileNotFoundError(f"Media fuente no encontrada: {source_key}")
             output_key = job["output_storage_key"]
@@ -100,7 +115,8 @@ class HighlightWorker:
                 self.api.complete_job(job_id, True, output_key)
             if job_type == "watermark_recording" and source_key != output_key:
                 try:
-                    self.media.delete(source_key)
+                    for key in chunk_keys or [source_key]:
+                        self.media.delete(key)
                 except Exception as cleanup_error:
                     print(f"Deferred raw recording cleanup: {cleanup_error}", flush=True)
             print(f"{label.capitalize()} {resource_id} available", flush=True)
@@ -109,6 +125,8 @@ class HighlightWorker:
             self.api.complete_job(job_id, False, error=str(error))
         finally:
             self.media.release(*(path for path in (source_path, output_path) if path is not None))
+            if joined_path is not None:
+                joined_path.unlink(missing_ok=True)
             self.active_jobs.pop(lane, None)
         return True
 

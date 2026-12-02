@@ -178,7 +178,15 @@ class AgentApiClient:
                 connection.close()
             time.sleep(min(0.25 * (2 ** attempt), 2))
 
-    def upload_resumable(self, session_id: UUID, media_type: str, content_type: str, source_path: Path) -> dict:
+    def finalize_progressive_recording(self, session_id: UUID, chunk_count: int, rotation_degrees: int = 0) -> dict:
+        _, body = self._request("POST", f"/agent/sessions/{session_id}/recording/finalize", {
+            "chunk_count": chunk_count, "rotation_degrees": rotation_degrees,
+        })
+        return json.loads(body) if body else {}
+
+    def upload_resumable(
+        self, session_id: UUID, media_type: str, content_type: str, source_path: Path, part_index: int | None = None,
+    ) -> dict:
         digest = hashlib.sha256()
         with source_path.open("rb") as source:
             for chunk in iter(lambda: source.read(1024 * 1024), b""):
@@ -188,6 +196,7 @@ class AgentApiClient:
         _, body = self._request("POST", "/agent/uploads/resumable", {
             "session_id": str(session_id), "media_type": media_type,
             "content_type": content_type, "size_bytes": size_bytes, "checksum": checksum,
+            **({"part_index": part_index} if part_index is not None else {}),
         })
         reservation = json.loads(body)
         upload_id = str(reservation["upload_id"])
