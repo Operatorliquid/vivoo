@@ -2,6 +2,11 @@ name: vivoo Desktop installers
 
 on:
   workflow_dispatch:
+    inputs:
+      include_macos:
+        description: "Construir también el instalador de macOS"
+        type: boolean
+        default: false
   push:
     tags: ["desktop-v*"]
 
@@ -13,20 +18,33 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  platforms:
+    name: Choose platforms
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+    steps:
+      - id: pick
+        env:
+          INCLUDE_MACOS: ${{ inputs.include_macos || vars.DESKTOP_INCLUDE_MACOS || 'false' }}
+        run: |
+          # Clubs run Windows: tag releases ship Windows only unless macOS is
+          # requested (manual run input or repository variable
+          # DESKTOP_INCLUDE_MACOS=true).
+          windows='{"label":"Windows","os":"windows-latest","command":"dist:win","artifact":"windows"}'
+          macos='{"label":"macOS","os":"macos-15","command":"dist:mac","artifact":"macos"}'
+          if [ "$INCLUDE_MACOS" = "true" ]; then
+            echo "matrix={\"include\":[$windows,$macos]}" >> "$GITHUB_OUTPUT"
+          else
+            echo "matrix={\"include\":[$windows]}" >> "$GITHUB_OUTPUT"
+          fi
+
   installer:
     name: ${{ matrix.label }} installer
+    needs: platforms
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - label: macOS
-            os: macos-15
-            command: dist:mac
-            artifact: macos
-          - label: Windows
-            os: windows-latest
-            command: dist:win
-            artifact: windows
+      matrix: ${{ fromJSON(needs.platforms.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     env:
       APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -120,5 +138,5 @@ jobs:
           mapfile -t RELEASE_FILES < <(find "$RELEASE_DIR" -maxdepth 1 -type f \( -name '*.dmg' -o -name '*.zip' -o -name '*.exe' -o -name '*.blockmap' -o -name 'latest*.yml' \) -print)
           test "${#RELEASE_FILES[@]}" -gt 0
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
-            || gh release create "$GITHUB_REF_NAME" --verify-tag --latest --title "vivoo ${GITHUB_REF_NAME#desktop-v}" --notes "Actualización automática de vivoo para macOS y Windows."
+            || gh release create "$GITHUB_REF_NAME" --verify-tag --latest --title "vivoo ${GITHUB_REF_NAME#desktop-v}" --notes "Actualización automática de vivoo."
           gh release upload "$GITHUB_REF_NAME" "${RELEASE_FILES[@]}" --clobber

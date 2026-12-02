@@ -18,7 +18,7 @@ from local.state import StateStore
 from runtime.replays import LocalReplays
 
 
-AGENT_VERSION = "0.9.9"
+AGENT_VERSION = "0.9.10"
 
 
 class LocalAgentRuntime:

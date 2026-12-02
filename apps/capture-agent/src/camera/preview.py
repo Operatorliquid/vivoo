@@ -38,6 +38,13 @@ def _start_preview(command: list[str]) -> subprocess.Popen[bytes]:
         return process
 
 
+# Full HD with high-quality scaling and near-lossless JPEG: the live view on the
+# club screen should look like the camera's own app. Costs more CPU on the club
+# PC, which is acceptable there.
+PREVIEW_SCALE = "scale='min(1920,iw)':-2:flags=lanczos"
+PREVIEW_JPEG_QUALITY = "2"
+
+
 def stream_mjpeg(rtsp_url: str, fps: int, rotation_degrees: int = 0) -> Iterator[bytes]:
     if fps not in (1, 15):
         raise ValueError("Velocidad de preview inválida")
@@ -53,7 +60,7 @@ def stream_mjpeg(rtsp_url: str, fps: int, rotation_degrees: int = 0) -> Iterator
     if rotation_degrees not in rotations:
         raise ValueError("La rotación debe ser 0, 90, 180 o 270 grados")
     process = _start_preview(
-        [ffmpeg, "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-timeout", "8000000", "-i", rtsp_url, "-an", "-vf", f"fps={fps},{rotations[rotation_degrees]}scale='min(1280,iw)':-2", "-q:v", "5", "-f", "mpjpeg", "-boundary_tag", "ffmpeg", "pipe:1"],
+        [ffmpeg, "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-timeout", "8000000", "-i", rtsp_url, "-an", "-vf", f"fps={fps},{rotations[rotation_degrees]}{PREVIEW_SCALE}", "-q:v", PREVIEW_JPEG_QUALITY, "-f", "mpjpeg", "-boundary_tag", "ffmpeg", "pipe:1"],
     )
     try:
         if process.stdout is None:

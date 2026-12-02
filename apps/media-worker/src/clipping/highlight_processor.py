@@ -37,9 +37,10 @@ WATERMARK_FILTER = (
 
 
 # x264 "veryfast" keeps 4K highlights at roughly 2x real time on the 2-vCPU
-# server; CRF 23 matches what the cameras deliver without inflating files.
+# server; CRF 20 is visually transparent against what the cameras deliver, so
+# re-encoding with the mark does not add a visible generation loss.
 ENCODE_ARGS = [
-    "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+    "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
     "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
 ]
 
