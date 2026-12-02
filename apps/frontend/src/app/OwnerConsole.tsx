@@ -54,7 +54,7 @@ export function OwnerConsoleApp({
             <button type="button" className="topbar__back" onClick={() => goToSection('courts')} aria-label="Volver a canchas">
               <Icon name="arrowLeft" size={16} />
             </button>
-            {chrome.title}
+            <span className="topbar__back-label">{chrome.title}</span>
           </span>
         ) : chrome.title
       }

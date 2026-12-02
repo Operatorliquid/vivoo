@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Avatar, Button, Dialog, Icon, SelectField, TextField } from '@courtvision/design-system';
+import { Avatar, Button, Dialog, Icon, SelectField, TextField, ThemeToggle, useTheme } from '@courtvision/design-system';
 import { initialsOf } from '../../lib/court';
 import type { OwnerConsole } from '../../app/useOwnerConsole';
 import { connectOwnerWhatsApp, disconnectOwnerWhatsApp, getOwnerWhatsApp } from '../../lib/api';
@@ -52,10 +52,27 @@ async function optimizeLogo(file: File): Promise<string> {
 export function SettingsPage({ console: data }: { console: OwnerConsole }) {
   return (
     <div className="page page-enter settings">
+      <AppearanceSection />
       <ClubSection console={data} />
       <WhatsAppSection console={data} />
       {data.profile ? <AccountSection console={data} profile={data.profile} /> : null}
     </div>
+  );
+}
+
+/** Theme switch for phones, where the top bar has no room for it. */
+function AppearanceSection() {
+  const { theme, toggleTheme } = useTheme();
+  return (
+    <section className="card settings-appearance" aria-labelledby="st-appearance">
+      <header className="card__head">
+        <div>
+          <h2 className="t-heading" id="st-appearance">Apariencia</h2>
+          <p>{theme === 'dark' ? 'Modo oscuro' : 'Modo claro'}</p>
+        </div>
+        <ThemeToggle theme={theme} onToggle={toggleTheme} />
+      </header>
+    </section>
   );
 }
 
