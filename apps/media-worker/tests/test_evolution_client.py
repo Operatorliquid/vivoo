@@ -99,3 +99,40 @@ def test_evolution_repairs_a_persisted_session_before_sending() -> None:
 
     assert any("/instance/connect/courtvision" in url for url in requests)
     assert requests[-1].endswith("/message/sendMedia/courtvision")
+
+
+def _client_with_numbers(answer: bytes, requests: list):
+    def opener(request, timeout):
+        requests.append(request)
+        if "/connectionState/" in request.full_url:
+            return type("StateResponse", (FakeResponse,), {"read": lambda self: b'{"instance":{"state":"open"}}'})()
+        if "/chat/whatsappNumbers/" in request.full_url:
+            return type("NumbersResponse", (FakeResponse,), {"read": lambda self: answer})()
+        return FakeResponse()
+
+    return EvolutionApiClient(EvolutionConfig("http://evolution.local", "secret", "vivoo", enabled=True), opener=opener)
+
+
+def test_argentine_mobile_is_sent_to_the_account_whatsapp_reports() -> None:
+    # Evolution drops the 9 of +54 9 mobiles; WhatsApp then says "exists: false".
+    requests: list = []
+    client = _client_with_numbers(
+        b'[{"jid":"5492227464983@s.whatsapp.net","exists":true,"number":"5492227464983"}]', requests,
+    )
+    client.send_video("+5492227464983", "https://cdn.example/h.mp4", "Listo")
+    lookup = next(item for item in requests if "/chat/whatsappNumbers/vivoo" in item.full_url)
+    assert json.loads(lookup.data) == {"numbers": ["5492227464983"]}
+    assert json.loads(requests[-1].data)["number"] == "5492227464983@s.whatsapp.net"
+
+    client.send_video("+5492227464983", "https://cdn.example/h2.mp4", "Otro")
+    assert len([item for item in requests if "/chat/whatsappNumbers/" in item.full_url]) == 1  # cached
+
+
+def test_numbers_without_whatsapp_are_reported_clearly() -> None:
+    import pytest
+
+    from delivery.evolution_client import EvolutionApiError
+
+    client = _client_with_numbers(b'[{"jid":"5491100000000@s.whatsapp.net","exists":false}]', [])
+    with pytest.raises(EvolutionApiError, match="no tiene WhatsApp"):
+        client.send_video("+5491100000000", "https://cdn.example/h.mp4", "Listo")

@@ -28,6 +28,7 @@ class EvolutionApiClient:
         self._opener = opener
         self.max_retries = max(0, max_retries)
         self._sleep = sleeper
+        self._jids: dict[str, str] = {}
 
     def _request(self, method: str, path: str, payload: dict | None = None, *, timeout: int = 30) -> dict:
         body = json.dumps(payload).encode("utf-8") if payload is not None else None
@@ -82,6 +83,36 @@ class EvolutionApiClient:
                 return
         raise EvolutionApiError("WhatsApp sigue reconectándose; el envío se reintentará automáticamente")
 
+    def resolve_jid(self, instance: str, phone_e164: str) -> str:
+        """WhatsApp account of a phone number, as WhatsApp itself reports it.
+
+        Evolution rewrites Argentine (+54 9) and Mexican (+52 1) mobiles before
+        sending and drops the 9/1, so WhatsApp answers "exists: false" and the
+        video never leaves. Asking WhatsApp first returns the real account
+        (e.g. 549...@s.whatsapp.net), which Evolution then uses untouched.
+        """
+        digits = "".join(character for character in phone_e164 if character.isdigit())
+        if not digits:
+            raise EvolutionApiError("Número de WhatsApp inválido")
+        cached = self._jids.get(digits)
+        if cached:
+            return cached
+        try:
+            result = self._request("POST", f"/chat/whatsappNumbers/{instance}", {"numbers": [digits]}, timeout=20)
+        except EvolutionApiError:
+            return digits  # lookup unavailable: still try to send
+        entries = result if isinstance(result, list) else result.get("numbers", []) if isinstance(result, dict) else []
+        entry = next((item for item in entries if isinstance(item, dict)), None)
+        if entry is None:
+            return digits  # unknown answer: let Evolution try with the plain number
+        if entry.get("exists") is False:
+            raise EvolutionApiError(f"El número {phone_e164} no tiene WhatsApp")
+        jid = str(entry.get("jid") or "").strip()
+        if not jid:
+            return digits
+        self._jids[digits] = jid
+        return jid
+
     def send_video(self, phone_e164: str, media_url: str, caption: str, file_name: str = "vivoo-highlight.mp4", instance: str | None = None) -> dict:
         if not self.config.enabled:
             raise EvolutionApiError("Evolution API está desactivada")
@@ -90,7 +121,7 @@ class EvolutionApiClient:
         instance_name = instance or self.config.instance
         self.ensure_connected(instance_name)
         payload = {
-            "number": phone_e164,
+            "number": self.resolve_jid(instance_name, phone_e164),
             "mediatype": "video",
             "mimetype": "video/mp4",
             "caption": caption,
