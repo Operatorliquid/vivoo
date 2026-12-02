@@ -1,6 +1,8 @@
 import hashlib
 import json
+import os
 import shutil
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -9,6 +11,8 @@ from domain.schemas import PresignUploadRequest, PresignUploadResponse
 from fastapi import HTTPException
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
+
+_PROCESS_STARTED_AT = time.time()
 
 def _s3_client():
     """S3 client pinned to SigV4 and the bucket's regional endpoint.
@@ -195,6 +199,29 @@ class MediaStorage:
         parts = [directory / f"{number}.part" for number in range(1, expected_parts + 1)]
         if not all(path.is_file() for path in parts):
             raise HTTPException(status_code=409, detail="Todavía faltan partes del video")
+        # A whole match takes minutes to join and copy: a retry that arrives
+        # meanwhile must not write over the same file.
+        lock_path = directory / ".completing"
+        try:
+            lock = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            started = lock_path.stat().st_mtime
+            # Left by a restart of the API (or abandoned): take over.
+            if started >= _PROCESS_STARTED_AT and time.time() - started < 3 * 3600:
+                raise HTTPException(status_code=409, detail="La subida todavía se está procesando") from None
+            lock_path.unlink(missing_ok=True)
+            lock = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.close(lock)
+        try:
+            self._assemble_resumable(manifest, directory, parts, storage_key, size_bytes, checksum, upload_id)
+        finally:
+            lock_path.unlink(missing_ok=True)
+
+    def _assemble_resumable(
+        self, manifest: dict, directory: Path, parts: list[Path], storage_key: str, size_bytes: int, checksum: str,
+        upload_id: str,
+    ) -> None:
+        completion_path = self._completion_path(upload_id)
         target = Path(settings.local_media_root) / self._safe_path(storage_key)
         target.parent.mkdir(parents=True, exist_ok=True)
         temporary = target.with_suffix(f"{target.suffix}.assembling")

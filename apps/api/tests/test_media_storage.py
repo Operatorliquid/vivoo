@@ -178,3 +178,32 @@ def test_s3_client_signs_with_v4_on_the_regional_endpoint(monkeypatch) -> None:
     assert botocore and boto3
     assert url.startswith("https://vivoo-media.s3.sa-east-1.amazonaws.com/highlights/one.mp4?")
     assert "X-Amz-Signature=" in url
+
+
+def test_a_completion_retry_while_the_match_is_still_being_joined_waits(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        media_storage_module,
+        "settings",
+        SimpleNamespace(local_media_root=str(tmp_path), s3_media_bucket="", aws_region="us-east-1"),
+    )
+    storage = MediaStorage()
+    storage.part_size = 4
+    content = b"long-match"
+    checksum = hashlib.sha256(content).hexdigest()
+    request = PresignUploadRequest(
+        session_id=UUID("00000000-0000-0000-0000-000000000002"), media_type="recording",
+        content_type="video/mp4", size_bytes=len(content), checksum=checksum,
+    )
+    reservation = storage.start_resumable(request, "camera-01")
+    for number, offset in enumerate(range(0, len(content), 4), start=1):
+        asyncio.run(storage.save_resumable_part(reservation["upload_id"], number, chunks(content[offset:offset + 4])))
+    lock = tmp_path / ".uploads" / reservation["upload_id"] / ".completing"
+    lock.touch()
+
+    with pytest.raises(HTTPException) as busy:
+        storage.complete_resumable(reservation["upload_id"], reservation["storage_key"], len(content), checksum)
+    assert busy.value.status_code == 409
+
+    lock.unlink()
+    storage.complete_resumable(reservation["upload_id"], reservation["storage_key"], len(content), checksum)
+    assert (tmp_path / reservation["storage_key"]).read_bytes() == content
