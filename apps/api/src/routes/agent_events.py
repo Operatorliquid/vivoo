@@ -35,6 +35,7 @@ def heartbeat(payload: HeartbeatRequest, agent: dict[str, str] = Depends(get_cur
         payload.detector_last_frame_at,
         payload.agent_version,
         payload.recording_error,
+        payload.diagnostics,
     )
 
 

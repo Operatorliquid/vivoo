@@ -174,3 +174,94 @@ def test_gesture_clip_processing_never_blocks_detector_thread(tmp_path: Path) ->
     assert time.monotonic() - started_at < 0.1
     assert processing_started.wait(timeout=1)
     allow_finish.set()
+
+
+def _segments(root: Path, session_id: str, count: int = 3) -> Path:
+    segments = root / "recordings" / f"session-{session_id}" / "segments"
+    segments.mkdir(parents=True)
+    for index in range(count):
+        (segments / f"segment-{index:06d}.ts").write_bytes(b"ts-data")
+    return segments
+
+
+def _assembling_runner(commands):
+    def runner(command, **_kwargs):
+        commands.append(command)
+        if command[0] == "ffmpeg":
+            Path(command[-1]).write_bytes(b"mp4")
+    return runner
+
+
+def test_match_is_uploaded_even_if_the_recorder_died_before_it_ended(tmp_path: Path) -> None:
+    config = AgentConfig(storage_dir=str(tmp_path / "media"), camera=CameraConfig(camera_id="camera-01", host="camera.local"))
+    runtime = LocalAgentRuntime(tmp_path / "agent.json", config)
+    process = FakeProcess()
+    commands: list[list[str]] = []
+    runtime.recorder = LocalRecorder(config.resolved_storage_dir, popen=lambda *_a, **_k: process, runner=_assembling_runner(commands))
+    session_id = "00000000-0000-0000-0000-0000000000aa"
+    runtime.state.update(active_session_id=session_id)
+    runtime.sync_recording()
+    _ = runtime.recorder.session_dir
+    for index in range(3):
+        (runtime.recorder.session_dir / f"segment-{index:06d}.ts").write_bytes(b"ts")
+    process.returncode = 1  # FFmpeg died mid-match and could not come back
+    runtime.recorder.popen = lambda *_a, **_k: SimpleNamespace(poll=lambda: 1, returncode=1)
+
+    runtime.state.update(active_session_id=None)  # the match ends
+    runtime.sync_recording()
+
+    pending = runtime.outbox.pending_media()
+    assert [item["upload_id"] for item in pending] == [f"recording:{session_id}"]
+    assert Path(str(pending[0]["local_source_path"])).name == f"session-{session_id}.mp4"
+
+
+def test_matches_left_on_disk_are_recovered_after_a_restart(tmp_path: Path) -> None:
+    config = AgentConfig(storage_dir=str(tmp_path / "media"), camera=CameraConfig(camera_id="camera-01", host="camera.local"))
+    lost = "00000000-0000-0000-0000-0000000000bb"
+    active = "00000000-0000-0000-0000-0000000000cc"
+    _segments(config.resolved_storage_dir, lost)
+    _segments(config.resolved_storage_dir, active)
+    runtime = LocalAgentRuntime(tmp_path / "agent.json", config)
+    commands: list[list[str]] = []
+    runtime.recorder = LocalRecorder(config.resolved_storage_dir, runner=_assembling_runner(commands))
+    runtime.flush_media_outbox = lambda: False
+    runtime.state.update(active_session_id=active)
+
+    assert runtime.recover_orphaned_recordings() == 1
+    assert [item["upload_id"] for item in runtime.outbox.pending_media()] == [f"recording:{lost}"]
+    # The open match keeps its segments: the recorder continues it.
+    assert (config.resolved_storage_dir / "recordings" / f"session-{active}" / "segments").is_dir()
+    assert not (config.resolved_storage_dir / "recordings" / f"session-{lost}").exists()
+    # Running it again never duplicates the upload.
+    assert runtime.recover_orphaned_recordings() == 0
+
+
+def test_recorder_moves_to_a_direct_camera_connection_when_the_relay_keeps_failing(tmp_path: Path) -> None:
+    config = AgentConfig(
+        relay_rtsp_url="rtsp://127.0.0.1:8554/tveo-camera",
+        storage_dir=str(tmp_path / "media"),
+        camera=CameraConfig(camera_id="camera-01", host="10.0.0.9", username="vivoo", password="secret"),
+    )
+    runtime = LocalAgentRuntime(tmp_path / "agent.json", config)
+    sources: list[str] = []
+
+    class Recorder:
+        running = False
+        session_id = None
+        rotation_degrees = 0
+
+        def start(self, url, session_id, preserve_full_recording, rotation_degrees=0):
+            sources.append(url)
+            self.session_id = session_id  # FFmpeg exits right away (camera refused)
+
+        def last_error(self):
+            return "Connection refused"
+
+    runtime.recorder = Recorder()
+    runtime.state.update(active_session_id="00000000-0000-0000-0000-0000000000dd")
+    for _ in range(4):
+        runtime.sync_recording()
+
+    assert sources[0] == config.relay_rtsp_url
+    assert sources[-1].startswith("rtsp://vivoo:secret@10.0.0.9")
+    assert runtime.state.snapshot()["recording_source"] == "direct"

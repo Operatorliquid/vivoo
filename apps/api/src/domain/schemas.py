@@ -172,6 +172,8 @@ class HeartbeatRequest(BaseModel):
     detector_fps: float | None = Field(default=None, ge=0, le=120)
     detector_last_frame_at: datetime | None = None
     recording_error: str | None = Field(default=None, max_length=300)
+    # Remote view of the club PC: recorder, pending uploads, last errors.
+    diagnostics: dict[str, str | int | float | bool | None] | None = None
 
 
 class AgentCameraConfig(BaseModel):

@@ -306,6 +306,24 @@ function hasActiveRecording(status) {
   );
 }
 
+/**
+ * An update restarts the agent: never while a match is open or while a match
+ * still has to be assembled or uploaded. After 12 hours of waiting the update
+ * goes ahead anyway (pending work is recovered and resumed on restart).
+ */
+function hasPendingWork(status) {
+  if (!status || typeof status !== 'object') return false;
+  const states = [status.state, ...(Array.isArray(status.cameras) ? status.cameras.map((camera) => camera?.state) : [])];
+  return states.some((state) => state && (
+    Boolean(state.active_session_id)
+    || Boolean(state.recording_session_id)
+    || Number(state.queued_uploads || 0) > 0
+  ));
+}
+
+const UPDATE_MAX_DEFERRAL_MS = 12 * 60 * 60 * 1000;
+let updateDeferredSince = 0;
+
 async function migrateLegacyCameraServices() {
   if (!app.isPackaged || process.platform !== 'darwin') return;
   const labels = ['com.courtvision.capture-agent', 'com.courtvision.media-relay'];
@@ -361,9 +379,18 @@ function startAutomaticUpdates() {
     log(`Actualización ${info.version} descargada; esperando una pausa segura`);
     if (updateInstallTimer) clearTimeout(updateInstallTimer);
     const installWhenSafe = async () => {
-      if (hasActiveRecording(await localAgentStatus())) {
+      const status = await localAgentStatus();
+      if (hasActiveRecording(status)) {
         updateInstallTimer = setTimeout(installWhenSafe, 60_000);
         return;
+      }
+      if (hasPendingWork(status)) {
+        updateDeferredSince = updateDeferredSince || Date.now();
+        if (Date.now() - updateDeferredSince < UPDATE_MAX_DEFERRAL_MS) {
+          log(`Actualización ${info.version} en espera: hay un partido abierto o videos por subir`);
+          updateInstallTimer = setTimeout(installWhenSafe, 60_000);
+          return;
+        }
       }
       updateInstallTimer = setTimeout(async () => {
         if (hasActiveRecording(await localAgentStatus())) {

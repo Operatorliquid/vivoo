@@ -25,6 +25,10 @@ def worker_heartbeat(
         except (ValueError, TypeError):
             pass
     deleted = store.purge_expired_recordings(media_storage.delete)
+    try:
+        store.check_missing_recordings()
+    except Exception:  # alerts must never break the worker heartbeat
+        pass
     health_service.record_worker({
         "state": "running", "expired_recordings_deleted": deleted,
         "delivery_queue_depth": int(metadata.get("delivery_queue_depth", 0)),

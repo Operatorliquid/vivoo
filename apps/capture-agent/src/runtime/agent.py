@@ -58,6 +58,9 @@ class LocalAgentRuntime:
         self._detector_choices = self._load_detector_choices()
         self._detector_slow_since: float | None = None
         self.highlight_after_seconds = HIGHLIGHT_AFTER_SECONDS
+        self._recording_failures = 0
+        self._recording_failures_session = ""
+        self._recording_direct = False
         self._substream_failures = 0
 
     def _build_gesture_monitor(self) -> GestureMonitor:
@@ -237,6 +240,16 @@ class LocalAgentRuntime:
                 (
                     str(snapshot.get("last_error") or "") or self.recorder.last_error() or "Grabador detenido"
                 ) if snapshot.get("active_session_id") and not self.recorder.running else None,
+                diagnostics={
+                    "recorder_running": self.recorder.running,
+                    "recording_source": "direct" if self._recording_direct else "relay",
+                    "recorder_restarts": self._recording_failures,
+                    "pending_uploads": self.outbox.pending_media_count(),
+                    "recovered_recordings": int(snapshot.get("recovered_recordings") or 0),
+                    "detector_stream": "sub" if self._detector_on_substream() else "main",
+                    "last_error": str(snapshot.get("last_error") or "")[:240] or None,
+                    "recorder_log": (self.recorder.last_error() or None) if hasattr(self.recorder, "last_error") else None,
+                },
             )
             self.state.update(last_heartbeat_at=datetime.now(timezone.utc).isoformat(), last_error=None)
         except AgentApiError as error:
@@ -247,18 +260,23 @@ class LocalAgentRuntime:
             snapshot = self.state.snapshot()
             active_session_id = snapshot.get("active_session_id")
             current_session_id = snapshot.get("recording_session_id")
-            if not self.recorder.running and current_session_id and not active_session_id:
-                self.state.update(recording=False, recording_session_id=None)
-                current_session_id = None
-            if self.recorder.running and current_session_id != active_session_id:
+            if current_session_id and current_session_id != active_session_id:
+                # The match ended (or another one started). Even if FFmpeg died
+                # earlier, what was recorded is assembled and uploaded: a match
+                # is never abandoned on disk.
                 self.stop_recording()
+                current_session_id = None
             if active_session_id and self.recorder.running and not getattr(self.recorder, "healthy", True):
+                self._note_recorder_failure()
                 try:
-                    self.recorder.restart(self.config.media_rtsp_url)
+                    self.recorder.restart(self._recording_url())
                     self.state.update(recording=True, last_error=None)
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     self.state.update(recording=False, last_error=f"Reconectando grabación: {error}")
             elif active_session_id and not self.recorder.running and self.config.camera.host:
+                if getattr(self.recorder, "session_id", None) == active_session_id:
+                    # FFmpeg exited mid-match: count it and reconnect at once.
+                    self._note_recorder_failure()
                 self.start_recording()
             elif not active_session_id and self.recorder.running:
                 self.stop_recording()
@@ -272,8 +290,12 @@ class LocalAgentRuntime:
                 session_id = self.state.snapshot().get("active_session_id")
                 if not session_id:
                     raise ValueError("No hay un partido activo para grabar")
+                if self._recording_failures_session != str(session_id):
+                    self._recording_failures_session = str(session_id)
+                    self._recording_failures = 0
+                    self._recording_direct = False
                 self.recorder.start(
-                    self.config.media_rtsp_url,
+                    self._recording_url(),
                     str(session_id),
                     preserve_full_recording=True,
                     rotation_degrees=self.config.pose_rotation_degrees,
@@ -289,6 +311,10 @@ class LocalAgentRuntime:
             recording_session_id = self.state.snapshot().get("recording_session_id")
             try:
                 output_path = self.recorder.stop()
+                if output_path is None and recording_session_id:
+                    # The recorder object lost its process (app restart); the
+                    # segments on disk are still assembled and uploaded.
+                    output_path = self._assemble_orphan(str(recording_session_id))
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                 self.state.update(recording=False, recording_session_id=None, last_error=f"No se pudo finalizar la grabación: {error}")
                 return
@@ -304,6 +330,106 @@ class LocalAgentRuntime:
                 name="recording-upload",
                 daemon=True,
             ).start()
+
+    # -- Recording safety ----------------------------------------------------
+    # The recording is the product: it is watched every 2 seconds, reconnected
+    # at once, moved to a direct camera connection if the local relay keeps
+    # failing, and whatever reached the disk is always assembled and uploaded,
+    # also after a crash, an update or a power cut.
+
+    RECORDER_WATCH_SECONDS = 2.0
+    RELAY_FAILURES_BEFORE_DIRECT = 2
+
+    def _recording_url(self) -> str:
+        if self._recording_direct or not self.config.relay_rtsp_url.strip():
+            return self.config.camera.rtsp_url
+        return self.config.media_rtsp_url
+
+    def _note_recorder_failure(self) -> None:
+        self._recording_failures += 1
+        if (
+            not self._recording_direct
+            and self.config.relay_rtsp_url.strip()
+            and self._recording_failures >= self.RELAY_FAILURES_BEFORE_DIRECT
+        ):
+            self._recording_direct = True
+            self.state.update(recording_source="direct")
+        self.state.update(
+            recorder_restarts=self._recording_failures,
+            recorder_last_failure=self.recorder.last_error() if hasattr(self.recorder, "last_error") else "",
+        )
+
+    def watch_recording(self) -> None:
+        """Keep the recorder alive between the slower background cycles."""
+        while not self._stop.wait(self.RECORDER_WATCH_SECONDS):
+            snapshot = self.state.snapshot()
+            active = snapshot.get("active_session_id")
+            current = snapshot.get("recording_session_id")
+            needs_attention = (
+                (active and not self.recorder.running)
+                or (current and current != active)
+                or (active and self.recorder.running and not getattr(self.recorder, "healthy", True))
+            )
+            if needs_attention:
+                try:
+                    self.sync_recording()
+                except Exception as error:  # the watchdog itself must never die
+                    self.state.update(last_error=f"Vigilancia de grabación: {error}")
+
+    def _assemble_orphan(self, session_id: str) -> Path | None:
+        session_root = self.config.resolved_storage_dir / "recordings" / f"session-{session_id}"
+        segments_dir = session_root / "segments"
+        if not segments_dir.is_dir():
+            return None
+        segments = sorted(
+            (path for path in segments_dir.glob("segment-*.ts") if path.is_file() and path.stat().st_size > 0),
+            key=lambda path: path.name,
+        )
+        if not segments:
+            return None
+        output_path = self.config.resolved_storage_dir / "recordings" / f"session-{session_id}.mp4"
+        previous_rotation = self.recorder.rotation_degrees
+        if not self.recorder.running:
+            self.recorder.rotation_degrees = self.config.pose_rotation_degrees
+        try:
+            self.recorder._assemble(segments, output_path)
+        finally:
+            self.recorder.rotation_degrees = previous_rotation
+        if output_path.exists():
+            import shutil
+
+            shutil.rmtree(session_root, ignore_errors=True)
+        return output_path
+
+    def recover_orphaned_recordings(self) -> int:
+        """Assemble and queue matches left on disk by a crash, update or power cut."""
+        recordings = self.config.resolved_storage_dir / "recordings"
+        if not recordings.is_dir():
+            return 0
+        recovered = 0
+        with self._recording_lock:
+            active = str(self.state.snapshot().get("active_session_id") or "")
+            in_use = {str(getattr(self.recorder, "session_id", "") or ""), active}
+            queued = {str(item.get("upload_id")) for item in self.outbox.pending_media()}
+            for session_root in sorted(recordings.glob("session-*")):
+                if not session_root.is_dir():
+                    continue
+                session_id = session_root.name.removeprefix("session-")
+                if session_id in in_use:
+                    continue
+                try:
+                    UUID(session_id)
+                    output = self._assemble_orphan(session_id)
+                except (ValueError, OSError, subprocess.SubprocessError) as error:
+                    self.state.update(last_error=f"Recuperando partido {session_id[:8]}: {error}")
+                    continue
+                if output and f"recording:{session_id}" not in queued:
+                    self._queue_recording_upload(output, session_id)
+                    recovered += 1
+        if recovered:
+            self.state.update(recovered_recordings=recovered)
+            threading.Thread(target=self.flush_media_outbox, name="recovered-upload", daemon=True).start()
+        return recovered
 
     def prune_replays(self) -> None:
         try:
@@ -677,6 +803,11 @@ class LocalAgentRuntime:
         self._sync_gesture_monitor()
 
     def run_background(self) -> None:
+        threading.Thread(target=self.watch_recording, name="recording-watchdog", daemon=True).start()
+        try:
+            self.recover_orphaned_recordings()
+        except Exception as error:
+            self.state.update(last_error=f"Recuperando partidos: {error}")
         self.prune_replays()
         self.sync_cloud_config()
         self.check_camera()
@@ -689,6 +820,12 @@ class LocalAgentRuntime:
             self._sync_gesture_monitor()
             self.flush_outbox()
             self.flush_media_outbox()
+            try:
+                # Cheap when there is nothing to do; catches any match left on
+                # disk without waiting for the next restart.
+                self.recover_orphaned_recordings()
+            except Exception as error:
+                self.state.update(last_error=f"Recuperando partidos: {error}")
 
     def stop(self) -> None:
         self._stop.set()

@@ -63,6 +63,7 @@ class AgentApiClient:
         detector_fps: float | None = None,
         detector_last_frame_at: str | None = None,
         recording_error: str | None = None,
+        diagnostics: dict | None = None,
     ) -> None:
         payload = {
             "device_id": device_id,
@@ -76,6 +77,8 @@ class AgentApiClient:
         }
         if recording_error:
             payload["recording_error"] = recording_error[:300]
+        if diagnostics:
+            payload["diagnostics"] = diagnostics
         self._request("POST", "/agent/heartbeat", payload)
 
     def get_camera_config(self, camera_id: str) -> dict:

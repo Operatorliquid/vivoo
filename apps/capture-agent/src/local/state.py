@@ -30,6 +30,19 @@ class AgentState:
     gesture_pose_confidence: float = 0.0
     gesture_inference_fps: float = 0.0
     gesture_inference_ms: float = 0.0
+    # Every key the runtime writes must exist here: StateStore.update ignores
+    # unknown keys, which silently dropped these values before 0.9.12.
+    gesture_detector_stream: str = "main"
+    queued_uploads: int = 0
+    last_replay_session_id: str | None = None
+    video_format_session_id: str | None = None
+    video_codec: str | None = None
+    video_width: int | None = None
+    video_height: int | None = None
+    recording_source: str = "relay"
+    recorder_restarts: int = 0
+    recorder_last_failure: str | None = None
+    recovered_recordings: int = 0
 
 
 class StateStore:

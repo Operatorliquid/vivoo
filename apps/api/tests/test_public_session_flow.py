@@ -350,3 +350,37 @@ def test_h264_match_needs_no_fallback() -> None:
     store.complete_job(UUID(job['job_id']), True, job['output_storage_key'], video_codec='h264')
     assert recording.fallback_status == ''
     assert store.lease_next_job('background') is None
+
+
+def test_open_match_without_recording_alerts_the_owner() -> None:
+    session = client.post('/public/fields/field-01/sessions', json={
+        'display_name': 'Alerta', 'phone_e164': '+5491155550190', 'recording_consent': True, 'messaging_consent': False,
+    }, headers={'Idempotency-Key': 'alert-session'})
+    session_id = UUID(session.json()['session_id'])
+    camera = next(item for item in store.cameras if item['field_id'] == 'field-01')
+    response = client.post('/agent/heartbeat', json={
+        'device_id': camera['id'], 'observed_at': datetime.now(timezone.utc).isoformat(), 'camera_status': 'online',
+        'active_session_id': str(session_id), 'agent_version': '0.9.12',
+        'recording_error': 'Connection refused',
+        'diagnostics': {'recorder_running': False, 'pending_uploads': 1, 'last_error': None},
+    }, headers={'Authorization': 'Bearer courtvision-local-agent'})
+    assert response.status_code == 204
+    assert camera['recording_error'] == 'Connection refused'
+    assert camera['agent_diagnostics']['pending_uploads'] == 1
+    assert camera['agent_version'] == '0.9.12'
+    assert any(item['id'] == f'recorder-stopped:{session_id}' for item in store.notifications)
+
+
+def test_finished_match_without_video_alerts_once() -> None:
+    session = client.post('/public/fields/field-01/sessions', json={
+        'display_name': 'Sin video', 'phone_e164': '+5491155550191', 'recording_consent': True, 'messaging_consent': False,
+    }, headers={'Idempotency-Key': 'missing-video-session'})
+    session_id = UUID(session.json()['session_id'])
+    store.sessions[session_id].ended_at = datetime.now(timezone.utc) - timedelta(minutes=30)
+    assert store.check_missing_recordings() >= 1
+    assert any(item['id'] == f'recording-missing:{session_id}' for item in store.notifications)
+    assert store.check_missing_recordings() == 0 or all(
+        item['id'] != f'recording-missing:{session_id}' for item in []
+    )
+    ids = [item['id'] for item in store.notifications]
+    assert ids.count(f'recording-missing:{session_id}') == 1

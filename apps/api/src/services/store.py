@@ -44,6 +44,7 @@ PLAYER_ACCESS_TTL = timedelta(hours=max(1, int(os.getenv("PLAYER_ACCESS_TTL_HOUR
 AGENT_HEARTBEAT_TIMEOUT = timedelta(seconds=max(60, int(os.getenv("AGENT_HEARTBEAT_TIMEOUT_SECONDS", "95"))))
 FALLBACK_JOB = "fallback_recording"
 HIGHLIGHT_MAX_AFTER = timedelta(seconds=15)
+MISSING_RECORDING_AFTER = timedelta(minutes=20)
 PROCESSING_LEASE_TIMEOUT = timedelta(seconds=max(30, int(os.getenv("PROCESSING_LEASE_TIMEOUT_SECONDS", "120"))))
 MONTHLY_FAVORITE_RETENTION = timedelta(days=30)
 
@@ -403,6 +404,57 @@ class LocalStore:
             )
             for item in payload.get("monthly_favorites", [])
         ]
+
+    def _notify(self, notification_id: str, kind: str, severity: str, title: str, detail: str) -> None:
+        """Owner notification, created once per id."""
+        if any(item.get("id") == notification_id for item in self.notifications):
+            return
+        self.notifications.insert(0, {
+            "id": notification_id, "kind": kind, "title": title, "detail": detail,
+            "time": datetime.now(timezone.utc).isoformat(), "read": False, "severity": severity,
+        })
+        self.notifications = self.notifications[:200]
+        self._persist_configuration()
+
+    def _alert_recording_stopped(self, camera: dict[str, object], session_id: UUID, error: str) -> None:
+        session = self.sessions.get(session_id)
+        if session is None or session.ended_at is not None:
+            return
+        field_id, field_name = self._session_field(session)
+        title = "La PC del club no está grabando"
+        detail = f"{field_name} · el partido sigue abierto pero no se guarda video: {error[:160]}"
+        self._activity(
+            f"session:{session_id}:recorder-stopped", "recording", "error", title, detail,
+            datetime.now(timezone.utc), field_id=field_id, session_id=session_id, href=f"/fields/{field_id}",
+        )
+        self._notify(f"recorder-stopped:{session_id}", "session", "warning", title, detail)
+
+    def check_missing_recordings(self, now: datetime | None = None) -> int:
+        """Alert when a finished match did not deliver its full video in time."""
+        current = now or datetime.now(timezone.utc)
+        alerted = 0
+        for session in self.sessions.values():
+            if session.ended_at is None or session.id in self.recordings:
+                continue
+            age = current - session.ended_at
+            if age < MISSING_RECORDING_AFTER or age > timedelta(days=2):
+                continue
+            notification_id = f"recording-missing:{session.id}"
+            if any(item.get("id") == notification_id for item in self.notifications):
+                continue
+            field_id, field_name = self._session_field(session)
+            title = "Un partido no subió su video completo"
+            detail = (
+                f"{field_name} · terminó hace {int(age.total_seconds() // 60)} min y el video completo no llegó. "
+                "Verificá que la PC del club esté encendida y con internet."
+            )
+            self._activity(
+                f"session:{session.id}:recording-missing", "recording", "error", title, detail,
+                current, field_id=field_id, session_id=session.id, href=f"/fields/{field_id}",
+            )
+            self._notify(notification_id, "session", "warning", title, detail)
+            alerted += 1
+        return alerted
 
     def _activity(
         self,
@@ -871,6 +923,7 @@ class LocalStore:
         detector_last_frame_at: datetime | None = None,
         agent_version: str | None = None,
         recording_error: str | None = None,
+        diagnostics: dict[str, object] | None = None,
     ) -> None:
         camera = next((item for item in self.cameras if item["id"] == device_id or item["serial_number"] == device_id), None)
         if camera is None:
@@ -892,6 +945,10 @@ class LocalStore:
         if agent_version:
             camera["agent_version"] = agent_version
         camera["recording_error"] = recording_error or None
+        if diagnostics is not None:
+            camera["agent_diagnostics"] = dict(diagnostics)
+        if recording_error and active_session_id:
+            self._alert_recording_stopped(camera, active_session_id, recording_error)
         self._persist_configuration()
         if camera["status"] != previous_status:
             field_id = str(camera["field_id"])
@@ -1966,6 +2023,9 @@ class StoreRegistry:
             object.__setattr__(self, name, value)
         else:
             setattr(object.__getattribute__(self, "_primary"), name, value)
+
+    def check_missing_recordings(self, now: datetime | None = None) -> int:
+        return sum(tenant.check_missing_recordings(now) for tenant in self._all_tenants())
 
     def purge_expired_recordings(self, delete_object, now: datetime | None = None) -> int:
         return sum(tenant.purge_expired_recordings(delete_object, now) for tenant in self._all_tenants())
