@@ -40,7 +40,7 @@ def test_delete_uses_the_configured_s3_bucket(monkeypatch) -> None:
         def delete_object(self, **payload) -> None:
             calls.append(payload)
 
-    fake_boto3 = SimpleNamespace(client=lambda service, region_name: FakeS3Client())
+    fake_boto3 = SimpleNamespace(client=lambda service, region_name, **_options: FakeS3Client())
     monkeypatch.setitem(sys.modules, "boto3", fake_boto3)
     monkeypatch.setattr(
         media_storage_module,
@@ -97,7 +97,7 @@ def test_s3_playback_uses_a_short_lived_private_redirect(monkeypatch) -> None:
             calls.append((operation, Params, ExpiresIn))
             return "https://signed.example/private-video"
 
-    monkeypatch.setitem(sys.modules, "boto3", SimpleNamespace(client=lambda service, region_name: FakeS3Client()))
+    monkeypatch.setitem(sys.modules, "boto3", SimpleNamespace(client=lambda service, region_name, **_options: FakeS3Client()))
     monkeypatch.setattr(
         media_storage_module,
         "settings",
@@ -106,6 +106,7 @@ def test_s3_playback_uses_a_short_lived_private_redirect(monkeypatch) -> None:
             s3_media_bucket="courtvision-private",
             aws_region="sa-east-1",
             presign_ttl_seconds=300,
+            playback_ttl_seconds=21600,
         ),
     )
 
@@ -116,7 +117,7 @@ def test_s3_playback_uses_a_short_lived_private_redirect(monkeypatch) -> None:
     assert response.headers["cache-control"] == "private, no-store"
     assert calls[0][0] == "get_object"
     assert calls[0][1]["Bucket"] == "courtvision-private"
-    assert calls[0][2] == 300
+    assert calls[0][2] == 21600
 
 
 def test_resumable_upload_recovers_parts_and_completion_is_idempotent(tmp_path, monkeypatch) -> None:
@@ -150,3 +151,22 @@ def test_resumable_upload_recovers_parts_and_completion_is_idempotent(tmp_path, 
     target = tmp_path / reservation["storage_key"]
     assert target.read_bytes() == content
     assert storage.start_resumable(request, "camera-01")["received_parts"] == [1, 2, 3, 4, 5]
+
+
+def test_s3_client_signs_with_v4_on_the_regional_endpoint(monkeypatch) -> None:
+    botocore = pytest.importorskip("botocore")
+    import boto3
+
+    monkeypatch.setattr(
+        media_storage_module,
+        "settings",
+        SimpleNamespace(s3_media_bucket="vivoo-media", aws_region="sa-east-1"),
+    )
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIAEXAMPLE")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "secret")
+    url = media_storage_module._s3_client().generate_presigned_url(
+        "get_object", Params={"Bucket": "vivoo-media", "Key": "highlights/one.mp4"}, ExpiresIn=60,
+    )
+    assert botocore and boto3
+    assert url.startswith("https://vivoo-media.s3.sa-east-1.amazonaws.com/highlights/one.mp4?")
+    assert "X-Amz-Signature=" in url

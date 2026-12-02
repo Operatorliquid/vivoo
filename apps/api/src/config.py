@@ -18,6 +18,7 @@ class Settings:
     data_encryption_key: str = os.getenv("DATA_ENCRYPTION_KEY", "courtvision-data-development-secret")
     local_media_root: str = os.getenv("LOCAL_MEDIA_ROOT", "/tmp/courtvision-media")
     presign_ttl_seconds: int = int(os.getenv("MEDIA_PRESIGN_TTL_SECONDS", "900"))
+    playback_ttl_seconds: int = int(os.getenv("MEDIA_PLAYBACK_TTL_SECONDS", "21600"))
     public_media_base_url: str = os.getenv("PUBLIC_MEDIA_BASE_URL", "http://127.0.0.1:8000")
     public_app_base_url: str = os.getenv("PUBLIC_BASE_URL", "http://127.0.0.1:5173").rstrip("/")
     evolution_api_url: str = os.getenv("EVOLUTION_API_URL", "")

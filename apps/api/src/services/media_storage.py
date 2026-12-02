@@ -10,6 +10,24 @@ from fastapi import HTTPException
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
 
+def _s3_client():
+    """S3 client pinned to SigV4 and the bucket's regional endpoint.
+
+    Presigned URLs then point at https://<bucket>.s3.<region>.amazonaws.com,
+    the origin the gateway's Content-Security-Policy allows for playback.
+    """
+    import boto3
+
+    options: dict[str, object] = {"endpoint_url": f"https://s3.{settings.aws_region}.amazonaws.com"}
+    try:
+        from botocore.config import Config
+    except ImportError:  # pragma: no cover - botocore ships with boto3
+        pass
+    else:
+        options["config"] = Config(signature_version="s3v4", s3={"addressing_style": "virtual"})
+    return boto3.client("s3", region_name=settings.aws_region, **options)
+
+
 class MediaStorage:
     part_size = 8 * 1024 * 1024
 
@@ -44,9 +62,7 @@ class MediaStorage:
         expires_at = datetime.now(timezone.utc) + timedelta(seconds=settings.presign_ttl_seconds)
         storage_key = f"sessions/{request.session_id}/{request.media_type}/{request.checksum}"
         if settings.s3_media_bucket:
-            import boto3
-
-            client = boto3.client("s3", region_name=settings.aws_region)
+            client = _s3_client()
             upload_url = client.generate_presigned_url(
                 "put_object",
                 Params={
@@ -191,8 +207,7 @@ class MediaStorage:
             if total != size_bytes or digest.hexdigest() != checksum:
                 raise HTTPException(status_code=409, detail="La verificación final del video falló")
             if settings.s3_media_bucket:
-                import boto3
-                boto3.client("s3", region_name=settings.aws_region).upload_file(
+                _s3_client().upload_file(
                     str(temporary), settings.s3_media_bucket, self._safe_path(storage_key).as_posix(),
                     ExtraArgs={"ContentType": str(manifest["content_type"]), "Metadata": {"sha256": checksum}},
                 )
@@ -211,9 +226,7 @@ class MediaStorage:
     def verify_upload(self, storage_path: str, expected_size: int, expected_checksum: str) -> None:
         safe_path = self._safe_path(storage_path)
         if settings.s3_media_bucket:
-            import boto3
-
-            metadata = boto3.client("s3", region_name=settings.aws_region).head_object(
+            metadata = _s3_client().head_object(
                 Bucket=settings.s3_media_bucket,
                 Key=safe_path.as_posix(),
             )
@@ -236,10 +249,9 @@ class MediaStorage:
     def delete(self, storage_path: str) -> None:
         safe_path = self._safe_path(storage_path)
         if settings.s3_media_bucket:
-            import boto3
             from botocore.exceptions import ClientError
 
-            client = boto3.client("s3", region_name=settings.aws_region)
+            client = _s3_client()
             key = safe_path.as_posix()
             try:
                 metadata = client.head_object(Bucket=settings.s3_media_bucket, Key=key)
@@ -267,11 +279,10 @@ class MediaStorage:
         """Return whether a completed object exists without exposing its URL."""
         safe_path = self._safe_path(storage_path)
         if settings.s3_media_bucket:
-            import boto3
             from botocore.exceptions import ClientError
 
             try:
-                boto3.client("s3", region_name=settings.aws_region).head_object(
+                _s3_client().head_object(
                     Bucket=settings.s3_media_bucket,
                     Key=safe_path.as_posix(),
                 )
@@ -287,11 +298,10 @@ class MediaStorage:
         if len(checksum) != 64 or any(character not in "0123456789abcdef" for character in checksum.lower()):
             return False
         if settings.s3_media_bucket:
-            import boto3
             from botocore.exceptions import ClientError
 
             try:
-                metadata = boto3.client("s3", region_name=settings.aws_region).head_object(
+                metadata = _s3_client().head_object(
                     Bucket=settings.s3_media_bucket,
                     Key=safe_path.as_posix(),
                 )
@@ -314,9 +324,7 @@ class MediaStorage:
         safe_path = self._safe_path(storage_path)
         disposition = "attachment" if download else "inline"
         if settings.s3_media_bucket:
-            import boto3
-
-            url = boto3.client("s3", region_name=settings.aws_region).generate_presigned_url(
+            url = _s3_client().generate_presigned_url(
                 "get_object",
                 Params={
                     "Bucket": settings.s3_media_bucket,
@@ -324,7 +332,9 @@ class MediaStorage:
                     "ResponseContentType": "video/mp4",
                     "ResponseContentDisposition": f'{disposition}; filename="{filename}"',
                 },
-                ExpiresIn=settings.presign_ttl_seconds,
+                # Long enough to watch a full 90-minute match; the player
+                # re-requests a fresh link if the signature expires earlier.
+                ExpiresIn=getattr(settings, "playback_ttl_seconds", settings.presign_ttl_seconds),
             )
             return RedirectResponse(url, status_code=307, headers={"Cache-Control": "private, no-store"})
 

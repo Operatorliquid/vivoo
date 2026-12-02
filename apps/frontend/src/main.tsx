@@ -12,8 +12,10 @@ import './styles/public.css';
 import './styles/favorites.css';
 import './styles/admin.css';
 import { App } from './app/App';
+import { installVideoRecovery } from './lib/videoRecovery';
 
 initializeTheme();
+installVideoRecovery();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode><App /></StrictMode>,
