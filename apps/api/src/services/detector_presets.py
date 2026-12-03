@@ -28,7 +28,10 @@ _BALANCED: dict[str, Any] = {
     "pose_max_arm_asymmetry_ratio": 0.45,
     "pose_min_wrist_height_ratio": 0.55,
     "gesture_min_positive_ratio": 0.75,
-    "gesture_hold_seconds": 1.0,
+    # Half a second at the 12+ fps of the OpenVINO engine is 6-7 frames in a
+    # row. Measured on a real test match and a day of club clips: 5/7 and
+    # 11/11 real gestures, 0/5 false (a full second caught 2/7).
+    "gesture_hold_seconds": 0.5,
     "gesture_release_seconds": 0.75,
     "gesture_min_wrist_lift_ratio": 0.10,
     "gesture_min_local_motion": 0.03,
@@ -47,7 +50,7 @@ DETECTOR_PRESETS: dict[str, dict[str, Any]] = {
         "pose_min_wrist_spread_ratio": 0.45,
         "pose_max_arm_asymmetry_ratio": 0.35,
         "pose_min_wrist_height_ratio": 0.65,
-        "gesture_hold_seconds": 1.4,
+        "gesture_hold_seconds": 1.0,
     },
     # Never miss a gesture: shorter hold and lower confidence.
     "sensitive": {
@@ -58,7 +61,7 @@ DETECTOR_PRESETS: dict[str, dict[str, Any]] = {
         "pose_max_arm_asymmetry_ratio": 0.55,
         "pose_min_wrist_height_ratio": 0.45,
         "gesture_min_positive_ratio": 0.6,
-        "gesture_hold_seconds": 0.8,
+        "gesture_hold_seconds": 0.4,
     },
 }
 
