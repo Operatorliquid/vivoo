@@ -31,7 +31,10 @@ _BALANCED: dict[str, Any] = {
     "gesture_hold_seconds": 1.0,
     "gesture_release_seconds": 0.75,
     "gesture_min_wrist_lift_ratio": 0.10,
-    "gesture_min_local_motion": 0.03,
+    # TEMPORARY (0.9.15 only): above 7 fps the agent has no one-second-old frame
+    # to measure motion against and would reject every gesture. Restore to
+    # 0.03 once the club PC runs 0.9.16.
+    "gesture_min_local_motion": 0.0,
     "gesture_max_gap_seconds": 0.9,
     "gesture_merge_window_seconds": 5.0,
 }

@@ -110,3 +110,20 @@ def test_accelerated_model_is_used_only_when_it_works(tmp_path, monkeypatch) -> 
     forced = YoloPoseDetector(model_name=str(model))
     forced._load_model()
     assert forced.engine == "torch" and forced.engine_error is None
+
+
+def test_motion_baseline_exists_at_any_frame_rate() -> None:
+    from collections import deque
+
+    from inference.yolo_pose import reference_for, remember_frame
+
+    for fps in (2, 5, 12, 15, 30):
+        history: deque = deque()
+        found = 0
+        for index in range(fps * 6):
+            now = index / fps
+            if now >= 1.5 and reference_for(history, now) is not None:
+                found += 1
+            remember_frame(history, now, index)
+            assert len(history) <= 11
+        assert found == fps * 6 - int(1.5 * fps + 0.999), fps

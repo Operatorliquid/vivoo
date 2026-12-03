@@ -139,8 +139,11 @@ class YoloPoseDetector:
     ) -> Iterator[PoseFrame]:
         model = self._load_model()
         self._builder.reset()
-        # About one second of history at the 5 FPS the decoder delivers.
-        frame_history: deque[tuple[float, object]] = deque(maxlen=7)
+        # Frames of the last second and a half, whatever the frame rate: the
+        # motion check needs one that is a full second old. (A fixed count of
+        # 7 covered a second at 5 FPS but only half a second at 12 FPS, which
+        # left the check without a baseline and rejected every gesture.)
+        frame_history: deque[tuple[float, object]] = deque()
         # The far zoom crops the decoded picture, so it needs more pixels than
         # the model input. 1920 px keeps a far player at twice the size the
         # single-pass detector saw, without the cost of decoding raw 2K/4K.
@@ -163,7 +166,7 @@ class YoloPoseDetector:
                 break
             now = clock()
             reference_frame = reference_for(frame_history, now)
-            frame_history.append((now, frame))
+            remember_frame(frame_history, now, frame)
             inference_started = time.perf_counter()
             people = self.detect(model, frame)
             inference_ms = (time.perf_counter() - inference_started) * 1000
@@ -230,6 +233,18 @@ def reference_for(history: deque[tuple[float, object]], now: float, seconds: flo
         else:
             break
     return reference
+
+
+HISTORY_SECONDS = 1.6
+HISTORY_INTERVAL_SECONDS = 0.18
+
+
+def remember_frame(history: deque[tuple[float, object]], now: float, frame: object) -> None:
+    """Keep about 1.6 s of frames, at most ~5 per second so memory stays flat."""
+    if not history or now - history[-1][0] >= HISTORY_INTERVAL_SECONDS:
+        history.append((now, frame))
+    while len(history) > 1 and now - history[1][0] >= HISTORY_SECONDS:
+        history.popleft()
 
 
 def keypoint_box(keypoints: list[list[float]]) -> tuple[float, float, float, float]:
