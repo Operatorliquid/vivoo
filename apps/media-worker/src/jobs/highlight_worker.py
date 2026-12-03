@@ -6,7 +6,9 @@ from clipping.highlight_processor import (
     ClipRequest,
     WatermarkRequest,
     assemble_highlight,
+    hold_background,
     join_recording_chunks,
+    release_background,
     published_video_codec,
     transcode_recording_fallback,
     video_codec,
@@ -60,6 +62,8 @@ class HighlightWorker:
             "fallback_recording": "partido 1080p",
         }.get(job_type, "highlight")
         print(f"Processing {label} {resource_id} (attempt {job.get('attempts', 1)})", flush=True)
+        if lane == "main":
+            hold_background()
         source_key = job.get("source_storage_key")
         chunk_keys = [str(key) for key in job.get("source_chunk_keys") or []]
         source_path: Path | None = None
@@ -128,6 +132,8 @@ class HighlightWorker:
             if joined_path is not None:
                 joined_path.unlink(missing_ok=True)
             self.active_jobs.pop(lane, None)
+            if lane == "main":
+                release_background()
         return True
 
     def _enqueue_deliveries(self, job: dict) -> None:

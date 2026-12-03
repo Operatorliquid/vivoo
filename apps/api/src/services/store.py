@@ -414,6 +414,17 @@ class LocalStore:
             for item in payload.get("processing_jobs", [])
         }
         self.processing_jobs_by_key = {item.idempotency_key: item.id for item in self.processing_jobs.values()}
+        # A highlight that only ran out of time (busy server) gets another go
+        # when the API starts, instead of staying failed forever.
+        for job in self.processing_jobs.values():
+            highlight = self.highlights.get(job.resource_id) if job.job_type == "assemble_highlight" else None
+            if (
+                highlight is not None and job.status == "dead_letter"
+                and "tiempo máximo" in (job.last_error or "")
+                and highlight.source_storage_key
+                and datetime.now(timezone.utc) - highlight.occurred_at < timedelta(days=3)
+            ):
+                job.status, job.attempts, highlight.status = "retryable", 0, "processing"
         self.events_by_key = {
             str(key): (UUID(str(value[0])), UUID(str(value[1])))
             for key, value in dict(payload.get("events_by_key", {})).items()

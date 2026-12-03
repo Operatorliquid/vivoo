@@ -466,3 +466,13 @@ def test_leftover_chunks_are_deleted_once_the_match_expires() -> None:
 
     assert key in deleted
     assert session_id not in store.recording_chunks
+
+
+def test_chunk_upload_completion_is_accepted_by_the_api() -> None:
+    from domain.schemas import ResumableUploadCompleteRequest
+
+    request = ResumableUploadCompleteRequest(
+        session_id=UUID('00000000-0000-0000-0000-000000000001'), media_type='recording_chunk',
+        upload_id='a' * 40, storage_key='sessions/x/recording_chunk/' + 'a' * 64, size_bytes=10, checksum='a' * 64,
+    )
+    assert request.media_type == 'recording_chunk'

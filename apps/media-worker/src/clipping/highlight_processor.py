@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+import signal
+import threading
 import shutil
 import subprocess
 from dataclasses import dataclass, replace
@@ -226,6 +229,55 @@ def _run(command: list[str], timeout: int, label: str) -> None:
         raise RuntimeError(f"FFmpeg excedió el tiempo máximo procesando {label}") from error
 
 
+# The server is small: a highlight or a new match must never fight for CPU and
+# memory with the hours-long 1080p copy, so that one is frozen meanwhile.
+_background_lock = threading.Lock()
+_background: dict[str, object] = {"process": None, "holds": 0}
+
+
+def _signal_background(sig: int) -> None:
+    process = _background["process"]
+    if process is not None and process.poll() is None:  # type: ignore[union-attr]
+        try:
+            os.kill(process.pid, sig)  # type: ignore[union-attr]
+        except OSError:
+            pass
+
+
+def hold_background() -> None:
+    """Freeze the background transcode while foreground work runs."""
+    with _background_lock:
+        _background["holds"] = int(_background["holds"]) + 1  # type: ignore[call-overload]
+        _signal_background(signal.SIGSTOP)
+
+
+def release_background() -> None:
+    with _background_lock:
+        _background["holds"] = max(0, int(_background["holds"]) - 1)  # type: ignore[call-overload]
+        if not _background["holds"]:
+            _signal_background(signal.SIGCONT)
+
+
+def _run_background(command: list[str], timeout: int, label: str) -> None:
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    with _background_lock:
+        _background["process"] = process
+        if _background["holds"]:
+            _signal_background(signal.SIGSTOP)
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        process.kill()
+        process.communicate()
+        raise RuntimeError(f"FFmpeg excedió el tiempo máximo procesando {label}") from error
+    finally:
+        with _background_lock:
+            _background["process"] = None
+    if process.returncode:
+        detail = (stderr or stdout or "").strip()[-1000:]
+        raise RuntimeError(f"FFmpeg no pudo procesar {label}: {detail}")
+
+
 def assemble_highlight(request: ClipRequest) -> Path:
     request.output_path.parent.mkdir(parents=True, exist_ok=True)
     if request.watermark_path is not None and request.watermark_width is None:
@@ -233,7 +285,7 @@ def assemble_highlight(request: ClipRequest) -> Path:
         if size is not None:
             request = replace(request, watermark_width=mark_width_for(*size))
     # 4K re-encoding runs near 2x real time on the server; leave ample margin.
-    _run(build_ffmpeg_command(request), max(240, request.duration_seconds * 10), "el highlight")
+    _run(build_ffmpeg_command(request), max(900, request.duration_seconds * 30), "el highlight")
     return request.output_path
 
 
@@ -317,5 +369,5 @@ def transcode_recording_fallback(request: WatermarkRequest) -> Path:
     request.output_path.parent.mkdir(parents=True, exist_ok=True)
     duration = _media_duration(request.source_path)
     timeout = min(8 * 3600, max(1800, int(duration * 6) + 600))
-    _run(build_fallback_command(request), timeout, "la versión 1080p del partido")
+    _run_background(build_fallback_command(request), timeout, "la versión 1080p del partido")
     return request.output_path

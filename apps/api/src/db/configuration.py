@@ -11,10 +11,18 @@ from config import settings
 from security.secret_cipher import SecretCipher
 
 
+# Kept in the camera's JSON column; the agent keys let support see, after an
+# API restart too, which version a club PC runs and how it is doing.
+CAMERA_EXTRA_KEYS = (
+    "detector_preset", "detector_far_zone", "detector_overrides",
+    "agent_version", "agent_diagnostics", "recording_error",
+)
+
+
 def encode_detector_settings(camera: dict[str, Any]) -> str:
     payload = {
         key: camera[key]
-        for key in ("detector_preset", "detector_far_zone", "detector_overrides")
+        for key in CAMERA_EXTRA_KEYS
         if camera.get(key)
     }
     return json.dumps(payload) if payload else ""
@@ -27,7 +35,7 @@ def decode_detector_settings(value: object) -> dict[str, Any]:
         payload = {}
     return {
         key: payload[key]
-        for key in ("detector_preset", "detector_far_zone", "detector_overrides")
+        for key in CAMERA_EXTRA_KEYS
         if isinstance(payload, dict) and payload.get(key)
     }
 

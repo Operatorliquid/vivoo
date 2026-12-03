@@ -156,7 +156,7 @@ class ResumableUploadResponse(BaseModel):
 
 class ResumableUploadCompleteRequest(BaseModel):
     session_id: UUID
-    media_type: Literal["segment", "recording", "highlight_source"]
+    media_type: Literal["segment", "recording", "recording_chunk", "highlight_source"]
     upload_id: str = Field(min_length=16, max_length=128)
     storage_key: str = Field(min_length=8, max_length=500)
     size_bytes: int = Field(gt=0)

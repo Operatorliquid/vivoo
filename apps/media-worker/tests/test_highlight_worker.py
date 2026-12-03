@@ -180,3 +180,33 @@ def test_progressive_recording_is_joined_from_its_chunks(tmp_path: Path):
     # The chunks are removed once the match is published.
     assert not any((tmp_path / key).exists() for key in keys)
     assert not (tmp_path / "recordings/00000000-0000-0000-0000-000000000010.joined.mp4").exists()
+
+
+def test_background_transcode_is_frozen_while_foreground_work_runs():
+    import subprocess
+    import threading
+    import time
+
+    from clipping import highlight_processor as processor
+
+    def state(pid: int) -> str:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+
+    runner = threading.Thread(target=processor._run_background, args=(["sleep", "1.2"], 30, "prueba"))
+    processor.hold_background()
+    try:
+        runner.start()
+        for _ in range(50):
+            if processor._background["process"] is not None:
+                break
+            time.sleep(0.02)
+        pid = processor._background["process"].pid
+        time.sleep(0.2)
+        assert state(pid) == "T"  # stopped
+    finally:
+        processor.release_background()
+    time.sleep(0.2)
+    assert state(pid) in {"S", "R"}
+    runner.join(timeout=10)
+    assert processor._background["process"] is None
+    assert subprocess.run(["true"]).returncode == 0
