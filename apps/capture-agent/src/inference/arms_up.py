@@ -37,6 +37,7 @@ def assess_arms_up(
     min_elbow_lift_ratio: float = -0.22,
     shoulder_confidence_factor: float = 1.0,
     max_arm_asymmetry_ratio: float = 0.0,
+    min_wrist_height_ratio: float = 0.0,
 ) -> PoseAssessment:
     """Evaluate one COCO-17 pose using body-relative geometry.
 
@@ -120,8 +121,14 @@ def assess_arms_up(
     arm_asymmetry_ratio = max(abs(wrist_lifts[0] - wrist_lifts[1]), abs(elbow_lifts[0] - elbow_lifts[1]))
     symmetric = max_arm_asymmetry_ratio <= 0 or arm_asymmetry_ratio <= max_arm_asymmetry_ratio
 
+    # Hands resting on the head, fixing the hair or preparing an overhead shot
+    # keep the wrists around head height. The gesture stretches the arms: both
+    # wrists end up clearly above the head, measured in torso heights.
+    high_enough = min_wrist_height_ratio <= 0 or min(wrist_lifts) >= min_wrist_height_ratio
+
     raised = (
-        float(left_wrist[1]) < float(left_shoulder[1]) - vertical_margin
+        high_enough
+        and float(left_wrist[1]) < float(left_shoulder[1]) - vertical_margin
         and float(right_wrist[1]) < float(right_shoulder[1]) - vertical_margin
         and float(left_elbow[1]) < float(left_shoulder[1]) - body_scale * min_elbow_lift_ratio
         and float(right_elbow[1]) < float(right_shoulder[1]) - body_scale * min_elbow_lift_ratio

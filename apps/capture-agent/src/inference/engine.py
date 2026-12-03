@@ -20,6 +20,8 @@ class _Run:
     lift: float | None
     motion_peak: float = 0.0
     fired: bool = False
+    frames: int = 0
+    positives: int = 0
     confidences: list[float] = field(default_factory=list)
 
 
@@ -62,6 +64,7 @@ class GestureEngine:
         minimum_local_motion: float = 0.10,
         max_positive_gap_seconds: float = 0.9,
         merge_window_seconds: float = 5.0,
+        minimum_positive_ratio: float = 0.0,
     ) -> None:
         self.hold_seconds = max(0.1, hold_seconds)
         self.release_seconds = max(0.1, release_seconds)
@@ -69,6 +72,10 @@ class GestureEngine:
         self.minimum_local_motion = max(0.0, minimum_local_motion)
         self.max_positive_gap_seconds = max(0.1, max_positive_gap_seconds)
         self.merge_window_seconds = max(0.0, cooldown_seconds, merge_window_seconds)
+        # Share of the frames analysed during the hold in which the pose must
+        # be seen. Without it, two loose detections a second apart counted as
+        # a held gesture when the detector runs at few frames per second.
+        self.minimum_positive_ratio = max(0.0, min(1.0, minimum_positive_ratio))
         self.reset()
 
     def reset(self) -> None:
@@ -104,6 +111,9 @@ class GestureEngine:
         while self._history and now - self._history[0].observed_at > self.HISTORY_SECONDS:
             self._history.popleft()
 
+        for run in self._runs:
+            run.frames += 1
+        seen: set[int] = set()
         for person in persons:
             if not person.raised:
                 continue
@@ -117,12 +127,15 @@ class GestureEngine:
                 default=None,
             )
             if run is None:
-                run = _Run(now, now, person.center, self._radius(person), self._lift_before(person, now))
+                run = _Run(now, now, person.center, self._radius(person), self._lift_before(person, now), frames=1)
                 self._runs.append(run)
             elif now - run.started_at <= self.ONSET_SECONDS:
                 lift = self._lift_before(person, now)
                 if lift is not None:
                     run.lift = lift if run.lift is None else max(run.lift, lift)
+            if id(run) not in seen:
+                seen.add(id(run))
+                run.positives += 1
             run.last_seen_at = now
             run.center = person.center
             run.radius = self._radius(person)
@@ -149,6 +162,8 @@ class GestureEngine:
             if run.motion_peak < self.minimum_local_motion:
                 continue
             if run.lift is not None and run.lift < self.minimum_wrist_lift_ratio:
+                continue
+            if run.positives < self.minimum_positive_ratio * run.frames:
                 continue
             run.fired = True
             triggered.append(float(median(run.confidences)))

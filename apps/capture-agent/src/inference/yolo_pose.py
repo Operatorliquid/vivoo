@@ -62,6 +62,7 @@ class YoloPoseDetector:
         near_image_size: int = 0,
         shoulder_confidence_factor: float = 0.5,
         max_arm_asymmetry_ratio: float = 0.45,
+        min_wrist_height_ratio: float = 0.0,
     ) -> None:
         self.far_zoom = far_zoom
         self.far_zone = far_zone
@@ -88,6 +89,7 @@ class YoloPoseDetector:
             min_wrist_spread_ratio,
             shoulder_confidence_factor=shoulder_confidence_factor,
             max_arm_asymmetry_ratio=max_arm_asymmetry_ratio,
+            min_wrist_height_ratio=min_wrist_height_ratio,
         )
 
     def _load_model(self):
@@ -292,6 +294,7 @@ class PoseFrameBuilder:
         min_wrist_spread_ratio: float = 0.45,
         shoulder_confidence_factor: float = 0.5,
         max_arm_asymmetry_ratio: float = 0.45,
+        min_wrist_height_ratio: float = 0.0,
     ) -> None:
         self.keypoint_confidence = keypoint_confidence
         self.roi = roi
@@ -299,6 +302,7 @@ class PoseFrameBuilder:
         self.min_wrist_spread_ratio = min_wrist_spread_ratio
         self.shoulder_confidence_factor = shoulder_confidence_factor
         self.max_arm_asymmetry_ratio = max_arm_asymmetry_ratio
+        self.min_wrist_height_ratio = min_wrist_height_ratio
 
     def reset(self) -> None:
         return
@@ -322,6 +326,7 @@ class PoseFrameBuilder:
                 min_wrist_spread_ratio=self.min_wrist_spread_ratio,
                 shoulder_confidence_factor=self.shoulder_confidence_factor,
                 max_arm_asymmetry_ratio=self.max_arm_asymmetry_ratio,
+                min_wrist_height_ratio=self.min_wrist_height_ratio,
             )
             for person in keypoint_sets
         ]

@@ -78,3 +78,14 @@ def test_rejects_the_asymmetric_arms_of_a_smash() -> None:
     assert rejected.raised is False
     assert rejected.arm_asymmetry_ratio > 0.45
     assert assess_arms_up(smash).raised is True  # the check is opt-in for old configurations
+
+
+def test_hands_resting_on_the_head_are_not_the_gesture() -> None:
+    # Torso is 100 px tall: wrists 45 px above the shoulders are at head
+    # height (hands on the head, fixing the hair, preparing an overhead shot).
+    on_the_head = pose(155.0, 155.0)
+    stretched = pose(120.0, 120.0)
+    assert assess_arms_up(on_the_head, min_wrist_height_ratio=0.55).raised is False
+    assert assess_arms_up(stretched, min_wrist_height_ratio=0.55).raised is True
+    # Without the requirement the old behaviour is kept.
+    assert assess_arms_up(on_the_head).raised is True

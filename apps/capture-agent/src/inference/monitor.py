@@ -24,6 +24,7 @@ class GestureMonitor:
         minimum_local_motion: float = 0.03,
         max_positive_gap_seconds: float = 0.9,
         merge_window_seconds: float = 5.0,
+        minimum_positive_ratio: float = 0.0,
     ) -> None:
         self.detector = detector
         self.on_gesture = on_gesture
@@ -43,6 +44,7 @@ class GestureMonitor:
             minimum_local_motion,
             max_positive_gap_seconds,
             merge_window_seconds,
+            minimum_positive_ratio,
         )
         self._frame_times: deque[float] = deque(maxlen=60)
         self._stop = threading.Event()

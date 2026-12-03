@@ -108,3 +108,14 @@ def test_dropped_frames_are_tolerated_but_a_real_release_restarts_the_hold() -> 
 def test_gestures_work_at_low_frame_rates() -> None:
     engine = GestureEngine(hold_seconds=1.0)
     assert len(play(engine, gesture(0.5, 0.5, frames=5), fps=2.0)) == 1
+
+
+def test_two_loose_detections_a_second_apart_are_not_a_held_gesture() -> None:
+    # At about 2 frames per second a pose seen, lost and seen again used to
+    # count as "held for a second".
+    up, down = [person(0.5, 0.5, True)], [person(0.5, 0.5, False)]
+    frames = [down] * 3 + [up, down, up, down, down]
+    assert len(play(GestureEngine(hold_seconds=1.0), frames, fps=2.0)) == 1
+    assert play(GestureEngine(hold_seconds=1.0, minimum_positive_ratio=0.75), frames, fps=2.0) == []
+    held = [down] * 3 + [up, up, up, up, down]
+    assert len(play(GestureEngine(hold_seconds=1.0, minimum_positive_ratio=0.75), held, fps=2.0)) == 1

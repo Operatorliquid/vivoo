@@ -61,12 +61,14 @@ class AgentConfig:
     pose_min_person_height_ratio: float = 0.03
     pose_min_wrist_spread_ratio: float = 0.30
     pose_max_arm_asymmetry_ratio: float = 0.45
+    pose_min_wrist_height_ratio: float = 0.55
     gesture_hold_seconds: float = 1.0
     gesture_cooldown_seconds: float = 0.0
     gesture_release_seconds: float = 0.75
     gesture_min_wrist_lift_ratio: float = 0.10
     gesture_min_local_motion: float = 0.03
     gesture_max_gap_seconds: float = 0.9
+    gesture_min_positive_ratio: float = 0.75
     gesture_merge_window_seconds: float = 5.0
     detector_profile: int = DETECTOR_PROFILE
     camera: CameraConfig = field(default_factory=CameraConfig)
@@ -204,6 +206,12 @@ def load_config(path: Path) -> AgentConfig:
         ),
         gesture_min_local_motion=float(payload.get("gesture_min_local_motion", defaults.gesture_min_local_motion)),
         gesture_max_gap_seconds=float(payload.get("gesture_max_gap_seconds", 0.9)),
+        pose_min_wrist_height_ratio=float(
+            payload.get("pose_min_wrist_height_ratio", defaults.pose_min_wrist_height_ratio)
+        ),
+        gesture_min_positive_ratio=float(
+            payload.get("gesture_min_positive_ratio", defaults.gesture_min_positive_ratio)
+        ),
         gesture_merge_window_seconds=float(
             payload.get("gesture_merge_window_seconds", defaults.gesture_merge_window_seconds)
         ),
@@ -228,6 +236,8 @@ DETECTOR_SETTINGS: dict[str, tuple[type, float, float]] = {
     "gesture_min_wrist_lift_ratio": (float, 0.0, 1.0),
     "gesture_min_local_motion": (float, 0.0, 1.0),
     "gesture_max_gap_seconds": (float, 0.2, 3.0),
+    "pose_min_wrist_height_ratio": (float, 0.0, 1.5),
+    "gesture_min_positive_ratio": (float, 0.0, 1.0),
     "gesture_merge_window_seconds": (float, 0.0, 60.0),
 }
 

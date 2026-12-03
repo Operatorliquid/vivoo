@@ -23,7 +23,7 @@ from runtime.progressive import ProgressiveRecording
 from runtime.replays import LocalReplays
 
 
-AGENT_VERSION = "0.9.13"
+AGENT_VERSION = "0.9.14"
 
 # Below this rate a one-second gesture can fall between analysed frames.
 DETECTOR_MIN_FPS = 2.5
@@ -84,6 +84,7 @@ class LocalAgentRuntime:
                 near_image_size=self.config.pose_near_image_size,
                 shoulder_confidence_factor=self.config.pose_shoulder_confidence_factor,
                 max_arm_asymmetry_ratio=self.config.pose_max_arm_asymmetry_ratio,
+                min_wrist_height_ratio=self.config.pose_min_wrist_height_ratio,
             ),
             on_gesture=self._handle_gesture,
             on_status=self._gesture_status,
@@ -94,6 +95,7 @@ class LocalAgentRuntime:
             minimum_wrist_lift_ratio=self.config.gesture_min_wrist_lift_ratio,
             minimum_local_motion=self.config.gesture_min_local_motion,
             max_positive_gap_seconds=self.config.gesture_max_gap_seconds,
+            minimum_positive_ratio=self.config.gesture_min_positive_ratio,
             merge_window_seconds=self.config.gesture_merge_window_seconds,
         )
         # The live view during a match is fed by the frames the detector decodes.
