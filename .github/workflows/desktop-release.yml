@@ -89,6 +89,13 @@ jobs:
       - name: Fetch pose model
         shell: bash
         run: uv run --python 3.12 --with ultralytics==8.4.137 python -c "from ultralytics import YOLO; YOLO('yolo26n-pose.pt')"
+      - name: Build accelerated pose model
+        shell: bash
+        # OpenVINO copy with dynamic input size (the detector runs two passes
+        # of different shapes). If the export fails the installer still ships
+        # the standard model and the agent uses it.
+        continue-on-error: true
+        run: uv run --python 3.12 --with ultralytics==8.4.137 --with openvino==2026.5.0 --with onnx --with onnxslim python -c "from ultralytics import YOLO; YOLO('yolo26n-pose.pt').export(format='openvino', dynamic=True, imgsz=960)"
       - name: Prepare native video runtime
         run: pnpm --dir apps/desktop runtime:prepare
       - name: Validate bundled detector

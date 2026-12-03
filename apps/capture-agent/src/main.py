@@ -37,8 +37,6 @@ def run_self_test(resource_root: Path | None) -> int:
     }
     try:
         import numpy as np
-        from ultralytics import YOLO
-
         from inference.engine import GestureEngine
         from inference.yolo_pose import YoloPoseDetector
 
@@ -53,7 +51,12 @@ def run_self_test(resource_root: Path | None) -> int:
             keypoint_confidence=config.pose_keypoint_confidence,
             far_zoom=True,
         )
-        model = YOLO(config.pose_model)
+        model = detector._load_model()
+        # Which engine the bundle really runs: "openvino" (accelerated) or
+        # "torch" (fallback, with the reason).
+        checks["pose_engine"] = detector.engine
+        if detector.engine_error:
+            checks["pose_engine_error"] = detector.engine_error
         frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
         people = detector.detect(model, frame)
         pose_frame = detector._builder.build(people, frame, frame, 0.0)

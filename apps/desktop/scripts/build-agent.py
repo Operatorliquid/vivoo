@@ -31,6 +31,8 @@ def main() -> None:
             "--name", "courtvision-agent", "--distpath", str(output), "--workpath", str(work),
             "--specpath", str(spec), "--paths", str(AGENT_ROOT / "src"),
             "--collect-all", "ultralytics",
+            # Accelerated detector engine (the agent falls back to torch without it).
+            "--collect-all", "openvino",
             str(AGENT_ROOT / "src" / "main.py"),
         ],
         check=True,

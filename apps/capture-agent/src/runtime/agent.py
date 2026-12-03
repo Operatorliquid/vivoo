@@ -23,7 +23,7 @@ from runtime.progressive import ProgressiveRecording
 from runtime.replays import LocalReplays
 
 
-AGENT_VERSION = "0.9.14"
+AGENT_VERSION = "0.9.15"
 
 # Below this rate a one-second gesture can fall between analysed frames.
 DETECTOR_MIN_FPS = 2.5
@@ -256,6 +256,8 @@ class LocalAgentRuntime:
                         if recording_session_id else 0
                     ),
                     "detector_stream": "sub" if self._detector_on_substream() else "main",
+                    "detector_engine": getattr(self.gesture_monitor.detector, "engine", None),
+                    "detector_engine_error": getattr(self.gesture_monitor.detector, "engine_error", None),
                     "last_error": str(snapshot.get("last_error") or "")[:240] or None,
                     "recorder_log": (self.recorder.last_error() or None) if hasattr(self.recorder, "last_error") else None,
                 },

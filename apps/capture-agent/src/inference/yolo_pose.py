@@ -3,6 +3,8 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from collections import deque
 from dataclasses import dataclass
+import os
+from pathlib import Path
 import threading
 import time
 
@@ -82,6 +84,10 @@ class YoloPoseDetector:
         self.min_person_height_ratio = min_person_height_ratio
         self.min_wrist_spread_ratio = min_wrist_spread_ratio
         self._model = None
+        # "openvino" when the accelerated copy of the model is in use, "torch"
+        # otherwise; ``engine_error`` keeps why the accelerated one was skipped.
+        self.engine = "torch"
+        self.engine_error: str | None = None
         self._builder = PoseFrameBuilder(
             keypoint_confidence,
             roi,
@@ -101,8 +107,29 @@ class YoloPoseDetector:
             raise PoseDetectorUnavailable(
                 "Falta instalar el paquete de visión: pip install '.[vision]'"
             ) from error
+        accelerated = openvino_model_dir(self.model_name)
+        if accelerated is not None and self.device == "cpu" and os.environ.get("VIVOO_POSE_ENGINE") != "torch":
+            # Same network compiled for the processor: about twice the frames
+            # per second with identical detections. Anything going wrong (a
+            # processor it does not support, a damaged install) falls back to
+            # the standard engine, so the detector always starts.
+            try:
+                model = YOLO(str(accelerated), task="pose")
+                self._warm_up(model)
+                self._model, self.engine, self.engine_error = model, "openvino", None
+                return self._model
+            except Exception as error:
+                self.engine_error = str(error)[:200] or error.__class__.__name__
         self._model = YOLO(self.model_name)
+        self.engine = "torch"
         return self._model
+
+    def _warm_up(self, model: object) -> None:
+        """Run both inference passes once on an empty picture (also proves the engine works)."""
+        import numpy as np
+
+        width, height = self.frame_size or (1920, 1080)
+        self.detect(model, np.zeros((height, width, 3), dtype=np.uint8))
 
     def stream(
         self,
@@ -182,6 +209,16 @@ class YoloPoseDetector:
                 box = keypoint_box(shifted)
             people.append(RawPerson(shifted, box, float(scores[index]) if index < len(scores) else 1.0))
         return people
+
+
+def openvino_model_dir(model_name: str) -> Path | None:
+    """Folder with the OpenVINO copy shipped next to ``<name>.pt``, if any."""
+    path = Path(model_name)
+    folder = path.with_name(f"{path.stem}_openvino_model")
+    try:
+        return folder if any(folder.glob("*.xml")) else None
+    except OSError:
+        return None
 
 
 def reference_for(history: deque[tuple[float, object]], now: float, seconds: float = 1.0) -> object | None:

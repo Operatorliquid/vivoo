@@ -94,6 +94,12 @@ async function main() {
   const model = process.env.COURTVISION_POSE_MODEL || path.join(projectRoot, 'yolo26n-pose.pt');
   if (!fs.existsSync(model)) throw new Error('Falta yolo26n-pose.pt; definí COURTVISION_POSE_MODEL antes de empaquetar');
   fs.copyFileSync(model, path.join(modelRoot, 'yolo26n-pose.pt'));
+  // OpenVINO copy of the same model (about twice the detector speed). Optional:
+  // without it the agent uses the standard engine.
+  const accelerated = path.join(path.dirname(model), 'yolo26n-pose_openvino_model');
+  const acceleratedTarget = path.join(modelRoot, 'yolo26n-pose_openvino_model');
+  fs.rmSync(acceleratedTarget, { recursive: true, force: true });
+  if (fs.existsSync(accelerated)) fs.cpSync(accelerated, acceleratedTarget, { recursive: true });
   console.log(`Runtime nativo preparado en ${runtimeRoot}`);
 }
 

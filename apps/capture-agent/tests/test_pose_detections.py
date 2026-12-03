@@ -59,3 +59,54 @@ def test_live_reader_hands_over_the_newest_frame_and_drops_the_backlog() -> None
     started = time.monotonic()
     assert latest.take(timeout=0.5) is None
     assert time.monotonic() - started < 0.4
+
+
+def test_accelerated_model_is_used_only_when_it_works(tmp_path, monkeypatch) -> None:
+    import sys
+    import types
+
+    import pytest
+
+    pytest.importorskip("numpy")
+    from inference.yolo_pose import YoloPoseDetector, openvino_model_dir
+
+    model = tmp_path / "pose.pt"
+    model.write_bytes(b"pt")
+    assert openvino_model_dir(str(model)) is None
+    folder = tmp_path / "pose_openvino_model"
+    folder.mkdir()
+    (folder / "pose.xml").write_text("<net/>")
+    assert openvino_model_dir(str(model)) == folder
+
+    loaded: list[str] = []
+
+    class FakeYolo:
+        broken = False
+
+        def __init__(self, name, task=None):
+            self.name = str(name)
+            loaded.append(self.name)
+
+        def predict(self, **_kwargs):
+            if FakeYolo.broken and self.name.endswith("_openvino_model"):
+                raise RuntimeError("processor not supported")
+            return []
+
+    monkeypatch.setitem(sys.modules, "ultralytics", types.SimpleNamespace(YOLO=FakeYolo))
+    monkeypatch.delenv("VIVOO_POSE_ENGINE", raising=False)
+
+    detector = YoloPoseDetector(model_name=str(model))
+    detector._load_model()
+    assert detector.engine == "openvino"
+
+    FakeYolo.broken = True
+    fallback = YoloPoseDetector(model_name=str(model))
+    fallback._load_model()
+    assert fallback.engine == "torch"
+    assert "processor not supported" in fallback.engine_error
+    assert loaded[-1] == str(model)
+
+    monkeypatch.setenv("VIVOO_POSE_ENGINE", "torch")
+    forced = YoloPoseDetector(model_name=str(model))
+    forced._load_model()
+    assert forced.engine == "torch" and forced.engine_error is None
