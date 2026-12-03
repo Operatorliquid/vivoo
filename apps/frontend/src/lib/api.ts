@@ -68,6 +68,7 @@ export type AdminCustomer = {
   display_name: string;
   email: string;
   whatsapp_paused?: boolean;
+  video_quality?: '4k' | '1080p';
   active: boolean;
   created_at: string | null;
   club: null | { id: string; name: string; city: string; logo_data_url: string };
@@ -626,6 +627,14 @@ export function disconnectAdminWhatsApp(token: string) {
 
 export function setAdminWhatsAppKey(token: string, key: string) {
   return request<void>('/admin/whatsapp/key', { method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ key }) });
+}
+
+export function setAdminCustomerVideoQuality(token: string, customerId: string, quality: '4k' | '1080p') {
+  return request<{ customer_id: string; quality: '4k' | '1080p' }>(`/admin/customers/${encodeURIComponent(customerId)}/video-quality`, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ quality }),
+  });
 }
 
 export function setAdminCustomerWhatsAppPaused(token: string, customerId: string, paused: boolean) {

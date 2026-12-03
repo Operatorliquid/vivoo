@@ -107,6 +107,8 @@ class WorkerJobCompleteRequest(BaseModel):
     output_storage_key: str | None = None
     error: str | None = Field(default=None, max_length=500)
     video_codec: str | None = Field(default=None, max_length=40)
+    # A match published above 1080p for a customer on the 1080p plan.
+    needs_downscale: bool = False
 
 
 class WorkerDeliveryResultRequest(BaseModel):

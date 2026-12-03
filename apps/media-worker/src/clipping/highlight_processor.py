@@ -19,6 +19,8 @@ class ClipRequest:
     # Width in pixels of the burned mark. When known, the mark is scaled once
     # instead of on every frame, which is what makes 4K highlights affordable.
     watermark_width: int | None = None
+    # 1080p plan: the clip is reduced to 1080p (4K plan keeps the camera's size).
+    fit_1080: bool = False
 
 
 @dataclass(frozen=True)
@@ -115,6 +117,7 @@ def build_ffmpeg_command(request: ClipRequest) -> list[str]:
     if request.watermark_path is not None:
         command.extend(_watermark_args(
             request.watermark_path, request.duration_seconds, mark_width=request.watermark_width,
+            fit_1080=request.fit_1080,
         ))
     else:
         command.extend([
@@ -283,7 +286,7 @@ def assemble_highlight(request: ClipRequest) -> Path:
     if request.watermark_path is not None and request.watermark_width is None:
         size = video_size(request.source_path)
         if size is not None:
-            request = replace(request, watermark_width=mark_width_for(*size))
+            request = replace(request, watermark_width=mark_width_for(*size, fit_1080=request.fit_1080))
     # 4K re-encoding runs near 2x real time on the server; leave ample margin.
     _run(build_ffmpeg_command(request), max(900, request.duration_seconds * 30), "el highlight")
     return request.output_path
@@ -328,6 +331,11 @@ def watermark_recording(request: WatermarkRequest, burn_watermark: bool = False)
         "el partido completo",
     )
     return request.output_path
+
+
+def exceeds_1080p(path: Path) -> bool:
+    size = video_size(path)
+    return size is not None and max(size) > 1920
 
 
 def build_join_chunks_command(list_path: Path, output_path: Path, rotation_degrees: int = 0) -> list[str]:

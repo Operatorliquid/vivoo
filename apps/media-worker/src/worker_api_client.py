@@ -42,11 +42,13 @@ class WorkerApiClient:
 
     def complete_job(
         self, job_id: UUID, succeeded: bool, output_storage_key: str | None = None,
-        error: str | None = None, video_codec: str | None = None,
+        error: str | None = None, video_codec: str | None = None, needs_downscale: bool = False,
     ) -> None:
         payload = {"succeeded": succeeded, "output_storage_key": output_storage_key, "error": error}
         if video_codec:
             payload["video_codec"] = video_codec
+        if needs_downscale:
+            payload["needs_downscale"] = True
         self._request("POST", f"/worker/jobs/{job_id}/complete", payload)
 
     def report_delivery(self, job_id: UUID, phone_e164: str, display_name: str, succeeded: bool, error: str | None = None) -> None:

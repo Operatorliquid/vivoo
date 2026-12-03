@@ -45,7 +45,7 @@ def lease_next_job(lane: str = "main", _: dict[str, str] = Depends(get_current_w
 
 @router.post("/jobs/{job_id}/complete", status_code=204)
 def complete_job(job_id: UUID, payload: WorkerJobCompleteRequest, _: dict[str, str] = Depends(get_current_worker)):
-    store.complete_job(job_id, payload.succeeded, payload.output_storage_key, payload.error, payload.video_codec)
+    store.complete_job(job_id, payload.succeeded, payload.output_storage_key, payload.error, payload.video_codec, payload.needs_downscale)
 
 
 @router.post("/jobs/{job_id}/delivery", status_code=204)

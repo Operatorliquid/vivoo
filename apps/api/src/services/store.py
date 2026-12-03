@@ -1868,7 +1868,8 @@ class LocalStore:
             return None
         if job.job_type == FALLBACK_JOB:
             recording = next((item for item in self.recordings.values() if item.id == job.resource_id), None)
-            if recording is None or recording.status != "available" or not recording.storage_key:
+            replacing = recording is not None and recording.fallback_status == "replacing"
+            if recording is None or not recording.storage_key or (recording.status != "available" and not replacing):
                 job.status = "failed"
                 job.last_error = "Partido no disponible"
                 if recording is not None:
@@ -1879,6 +1880,7 @@ class LocalStore:
                 "source_storage_key": recording.storage_key,
                 "duration_seconds": 0,
                 "output_storage_key": f"recordings/{recording.id}-1080p.mp4",
+                "replace_source": replacing,
                 "evolution_instance": None,
                 "delivery_recipients": [],
             }
@@ -1901,6 +1903,7 @@ class LocalStore:
                 "output_storage_key": f"recordings/{recording.id}.mp4",
                 "evolution_instance": None,
                 "delivery_recipients": [],
+                "video_quality": self._video_quality(),
             }
             if recording.chunk_keys:
                 payload["source_chunk_keys"] = list(recording.chunk_keys)
@@ -1922,6 +1925,7 @@ class LocalStore:
                 "source_storage_key": highlight.source_storage_key,
                 "duration_seconds": highlight.duration_seconds,
                 "output_storage_key": f"highlights/{highlight.id}.mp4",
+                "video_quality": self._video_quality(),
                 "evolution_instance": self._whatsapp_instance(),
                 "delivery_recipients": [] if self._whatsapp_paused() else [
                     {
@@ -1947,7 +1951,7 @@ class LocalStore:
 
     def complete_job(
         self, job_id: UUID, succeeded: bool, output_storage_key: str | None = None,
-        error: str | None = None, video_codec: str | None = None,
+        error: str | None = None, video_codec: str | None = None, needs_downscale: bool = False,
     ) -> None:
         job = self.processing_jobs.get(job_id)
         if job is None:
@@ -1958,14 +1962,30 @@ class LocalStore:
             if succeeded:
                 job.status = "succeeded"
                 job.last_error = None
-                if recording is not None and output_storage_key:
+                if recording is not None and output_storage_key and recording.fallback_status == "replacing":
+                    # 1080p plan: the 1080p copy becomes the match itself (the
+                    # worker removed the larger original).
+                    self.recordings_by_key.pop(recording.storage_key, None)
+                    recording.storage_key = output_storage_key
+                    self.recordings_by_key[output_storage_key] = recording.id
+                    recording.video_codec = "h264"
+                    recording.fallback_status = ""
+                    recording.status = "available"
+                    self._recording_activity(recording, True, None)
+                elif recording is not None and output_storage_key:
                     recording.fallback_storage_key = output_storage_key
                     recording.fallback_status = "available"
             else:
                 job.status = "retryable" if job.attempts < 3 else "dead_letter"
                 job.last_error = error or "Procesamiento fallido"
                 if recording is not None and job.status == "dead_letter":
-                    recording.fallback_status = "failed"
+                    if recording.fallback_status == "replacing":
+                        # Never lose the match over the conversion: publish it as it is.
+                        recording.fallback_status = ""
+                        recording.status = "available"
+                        self._recording_activity(recording, True, None)
+                    else:
+                        recording.fallback_status = "failed"
             self._persist_runtime()
             return
         if job.job_type == "watermark_recording":
@@ -1988,23 +2008,21 @@ class LocalStore:
                         self.chunk_reservations.pop(key, None)
                     recording.chunk_keys = []
                     self.recording_chunks.pop(recording.session_id, None)
-                if recording.needs_fallback and recording.fallback_status not in {"processing", "available"}:
+                # 4K plan: published as the camera delivers it, nothing is
+                # converted. 1080p plan: a larger match is converted (in the
+                # background lane) before it is shown.
+                if needs_downscale and self._video_quality() == "1080p":
                     self._enqueue_recording_fallback(recording)
+                    recording.fallback_status = "replacing"
+                    recording.status = "processing"
             else:
                 job.status = "retryable" if job.attempts < 3 else "dead_letter"
                 job.last_error = error or "Procesamiento fallido"
                 if job.status == "dead_letter":
                     recording.status = "failed"
             job.leased_at = None
-            if session and (succeeded or job.status == "dead_letter"):
-                field_id, field_name = self._session_field(session)
-                self._activity(
-                    f"recording:{recording.id}:processed", "recording", "success" if succeeded else "error",
-                    "Partido disponible" if succeeded else "Falló el procesamiento del partido",
-                    f"{field_name} · video completo listo para ver" if succeeded else f"{field_name} · {job.last_error}",
-                    datetime.now(timezone.utc), field_id=field_id, session_id=session.id,
-                    href=f"/library?recording={recording.id}",
-                )
+            if (succeeded and recording.status == "available") or job.status == "dead_letter":
+                self._recording_activity(recording, succeeded, job.last_error)
             self._persist_runtime()
             return
         highlight = self.highlights.get(job.resource_id)
@@ -2048,6 +2066,25 @@ class LocalStore:
             return platform_settings.whatsapp_paused(str(self.profile["id"]))
         except Exception:
             return False
+
+    def _recording_activity(self, recording: RecordingRecord, succeeded: bool, error: str | None) -> None:
+        session = self.sessions.get(recording.session_id)
+        if session is None:
+            return
+        field_id, field_name = self._session_field(session)
+        self._activity(
+            f"recording:{recording.id}:processed", "recording", "success" if succeeded else "error",
+            "Partido disponible" if succeeded else "Falló el procesamiento del partido",
+            f"{field_name} · video completo listo para ver" if succeeded else f"{field_name} · {error}",
+            datetime.now(timezone.utc), field_id=field_id, session_id=session.id,
+            href=f"/library?recording={recording.id}",
+        )
+
+    def _video_quality(self) -> str:
+        try:
+            return platform_settings.video_quality(str(self.profile["id"]))
+        except Exception:
+            return "4k"
 
     def _enqueue_recording_fallback(self, recording: RecordingRecord) -> None:
         job_key = f"{FALLBACK_JOB}:{recording.id}"

@@ -75,6 +75,10 @@ def _with_whatsapp(customer: dict) -> dict:
         customer["whatsapp_paused"] = bool(owner_id and platform_settings.whatsapp_paused(owner_id))
     except Exception:
         customer["whatsapp_paused"] = False
+    try:
+        customer["video_quality"] = platform_settings.video_quality(owner_id) if owner_id else "4k"
+    except Exception:
+        customer["video_quality"] = "4k"
     return customer
 
 
@@ -260,6 +264,21 @@ def admin_whatsapp_key(payload: WhatsAppKeyUpdate, _current_admin: dict[str, str
         platform_settings.set_disconnect_key(payload.key)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+class CustomerVideoQualityUpdate(BaseModel):
+    quality: Literal["4k", "1080p"]
+
+
+@router.patch("/customers/{customer_id}/video-quality")
+def admin_customer_video_quality(
+    customer_id: str,
+    payload: CustomerVideoQualityUpdate,
+    _current_admin: dict[str, str] = Depends(get_current_admin),
+):
+    _, owner_id = _customer_or_404(customer_id)
+    platform_settings.set_video_quality(owner_id, payload.quality)
+    return {"customer_id": customer_id, "quality": payload.quality}
 
 
 @router.patch("/customers/{customer_id}/whatsapp")

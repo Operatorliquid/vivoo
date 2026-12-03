@@ -95,6 +95,16 @@ class PlatformSettings:
     def set_whatsapp_paused(self, owner_id: str, paused: bool) -> None:
         self.set(f"whatsapp_paused:{owner_id}", bool(paused))
 
+    # -- Video quality (per customer plan) -----------------------------------
+    def video_quality(self, owner_id: str) -> str:
+        """"4k": publish what the camera delivers. "1080p": everything at 1080p."""
+        return "1080p" if self.get(f"video_quality:{owner_id}", "4k") == "1080p" else "4k"
+
+    def set_video_quality(self, owner_id: str, quality: str) -> None:
+        if quality not in {"4k", "1080p"}:
+            raise ValueError("Calidad de video inválida")
+        self.set(f"video_quality:{owner_id}", quality)
+
     def disconnect_key_configured(self) -> bool:
         return bool(self.get("whatsapp_disconnect_key"))
 

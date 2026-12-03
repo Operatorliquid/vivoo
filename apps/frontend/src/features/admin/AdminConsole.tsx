@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Avatar, Banner, Button, EmptyState, Icon, Skeleton, ThemeToggle, useTheme } from '@courtvision/design-system';
 import { Brand, BrandMark } from '../../components/Brand';
-import { getAdminOverview, setAdminCameraDetectorPreset, setAdminCustomerWhatsAppPaused } from '../../lib/api';
+import { getAdminOverview, setAdminCameraDetectorPreset, setAdminCustomerVideoQuality, setAdminCustomerWhatsAppPaused } from '../../lib/api';
 import type { AdminCustomer, AdminOverview, DetectorPreset, OwnerSession } from '../../lib/api';
 import { DETECTOR_PRESET_LABELS } from '../courts/DetectorSensitivity';
 import { CreateCustomerDialog } from './CreateCustomerDialog';
@@ -197,6 +197,23 @@ function CustomerPage({ customer, token, onChanged, onDeleted }: { customer: Adm
           {customer.metrics.highlights_pending} pendientes · {customer.metrics.highlights_failed} fallidos
         </Banner>
       ) : null}
+      <section className="admin-block admin-customer-whatsapp">
+        <header>
+          <div><span className="t-label">Plan · calidad de video</span><h2 className="t-heading">{customer.video_quality === '1080p' ? 'Todo en 1080p' : 'Todo en 4K'}</h2></div>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => { void setAdminCustomerVideoQuality(token, customer.id, customer.video_quality === '1080p' ? '4k' : '1080p').then(onChanged).catch(onChanged); }}
+          >
+            {customer.video_quality === '1080p' ? 'Pasar a 4K' : 'Pasar a 1080p'}
+          </Button>
+        </header>
+        <p className="admin-customer-whatsapp__copy">
+          {customer.video_quality === '1080p'
+            ? 'Highlights y partidos se publican en 1080p. Aplica a los videos nuevos.'
+            : 'Highlights y partidos se publican como los entrega la cámara, sin convertir.'}
+        </p>
+      </section>
       <section className="admin-block admin-customer-whatsapp">
         <header>
           <div><span className="t-label">WhatsApp</span><h2 className="t-heading">{customer.whatsapp_paused ? 'Envíos pausados' : 'Envíos activos'}</h2></div>

@@ -7,6 +7,7 @@ from clipping.highlight_processor import (
     WatermarkRequest,
     assemble_highlight,
     hold_background,
+    exceeds_1080p,
     join_recording_chunks,
     release_background,
     published_video_codec,
@@ -95,6 +96,7 @@ class HighlightWorker:
             output_key = job["output_storage_key"]
             output_path = self.media.working_path(output_key)
             published_codec: str | None = None
+            needs_downscale = False
             if job_type == "watermark_recording":
                 try:
                     source_codec = video_codec(source_path)
@@ -102,11 +104,13 @@ class HighlightWorker:
                     source_codec = ""
                 watermark_recording(WatermarkRequest(source_path, output_path, self.watermark_path), self.burn_recording_watermark)
                 published_codec = published_video_codec(source_codec, self.burn_recording_watermark)
+                needs_downscale = job.get("video_quality") == "1080p" and exceeds_1080p(output_path)
             elif job_type == "fallback_recording":
                 transcode_recording_fallback(WatermarkRequest(source_path, output_path, self.watermark_path))
             elif job_type == "assemble_highlight":
                 assemble_highlight(ClipRequest(
                     source_path, output_path, 0, max(1, int(job["duration_seconds"])), self.watermark_path,
+                    fit_1080=job.get("video_quality") == "1080p",
                 ))
             else:
                 raise RuntimeError(f"Tipo de procesamiento desconocido: {job_type}")
@@ -114,9 +118,17 @@ class HighlightWorker:
             if job_type == "assemble_highlight":
                 self._enqueue_deliveries(job)
             if published_codec is not None:
-                self.api.complete_job(job_id, True, output_key, video_codec=published_codec)
+                self.api.complete_job(
+                    job_id, True, output_key, video_codec=published_codec,
+                    **({"needs_downscale": True} if needs_downscale else {}),
+                )
             else:
                 self.api.complete_job(job_id, True, output_key)
+            if job_type == "fallback_recording" and job.get("replace_source") and source_key != output_key:
+                try:
+                    self.media.delete(source_key)
+                except Exception as cleanup_error:
+                    print(f"Deferred 4K cleanup: {cleanup_error}", flush=True)
             if job_type == "watermark_recording" and source_key != output_key:
                 try:
                     for key in chunk_keys or [source_key]:
