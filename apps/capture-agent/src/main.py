@@ -70,6 +70,7 @@ def run_self_test(resource_root: Path | None) -> int:
         checks["error"] = str(error)
     checks.update(_self_test_video_paths(locals().get("detector")))
     checks.update(_self_test_health())
+    checks.update(_self_test_load(config))
     print(json.dumps(checks))
     required = ("ffmpeg", "ffprobe", "pose_model", "pose_runtime", "live_feed")
     return 0 if all(checks.get(name) is True for name in required) else 1
@@ -135,6 +136,65 @@ def _self_test_video_paths(detector: object | None) -> dict[str, object]:
     except Exception as error:  # pragma: no cover - reported by packaged smoke
         checks["video_error"] = str(error)[:200]
     return checks
+
+
+def _self_test_load(config: object) -> dict[str, object]:
+    """Processor the detector takes at the live pace, old set-up against the new one (informative).
+
+    A detector that answers but takes the whole computer is a failure nobody
+    sees until a club's PC falls behind; the build prints the figure.
+    """
+    import time
+
+    try:
+        import numpy as np
+        import torch
+        from inference.yolo_pose import YoloPoseDetector
+
+        frame = np.random.default_rng(7).integers(0, 255, (720, 1280, 3), dtype=np.uint8)
+
+        def detector_with(engine_device: str, threads: int, helper: int) -> tuple[object, object]:
+            detector = YoloPoseDetector(
+                model_name=config.pose_model, device=config.pose_device, image_size=config.pose_image_size,
+                near_image_size=config.pose_near_image_size or 480, person_confidence=config.pose_person_confidence,
+                keypoint_confidence=config.pose_keypoint_confidence, far_zoom=True,
+                engine_device=engine_device, inference_threads=threads, torch_threads=helper,
+            )
+            return detector, detector._load_model()
+
+        def measure(detector: object, model: object, frames: int = 75, pace: float = 1 / 15) -> dict[str, object]:
+            for _ in range(5):
+                detector.detect(model, frame)
+            cpu_start, started, busy = time.process_time(), time.perf_counter(), 0.0
+            due = started
+            for _ in range(frames):
+                before = time.perf_counter()
+                detector.detect(model, frame)
+                busy += time.perf_counter() - before
+                due += pace
+                wait = due - time.perf_counter()
+                if wait > 0:
+                    time.sleep(wait)
+            wall, cpu = time.perf_counter() - started, time.process_time() - cpu_start
+            # What the idle threads burn in the second after the last frame.
+            idle_start = time.process_time()
+            time.sleep(1.0)
+            return {
+                "device": detector.engine_device_name, "threads": detector.engine_threads, "helper_threads": torch.get_num_threads(),
+                "ms": round(1000 * busy / frames, 1), "cpu_ms": round(1000 * cpu / frames, 1),
+                "cores": round(cpu / wall, 2), "fps": round(frames / wall, 1), "idle_cpu_ms": round(1000 * (time.process_time() - idle_start)),
+            }
+
+        load: dict[str, object] = {"cpu_count": os.cpu_count(), "wait_policy": os.environ.get("KMP_BLOCKTIME") or os.environ.get("OMP_WAIT_POLICY") or "default"}
+        old, old_model = detector_with("auto", 0, 0)
+        load["as_0_9_18"] = measure(old, old_model)
+        torch.set_num_threads(1)
+        load["one_helper_thread"] = measure(old, old_model)
+        new, new_model = detector_with({1: "cpu", 2: "gpu"}.get(config.pose_engine, "auto"), config.pose_inference_threads, 1)
+        load["as_shipped"] = measure(new, new_model)
+        return {"load": load}
+    except Exception as error:  # pragma: no cover - reported by packaged smoke
+        return {"load_error": str(error)[:200]}
 
 
 def _self_test_health() -> dict[str, object]:

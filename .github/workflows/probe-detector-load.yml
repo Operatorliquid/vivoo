@@ -1,0 +1,59 @@
+name: Detector load probe
+
+# Measures, on Windows and with the packaged agent, how much processor the
+# detector takes at the live pace. Runs only on probe branches; publishes nothing.
+on:
+  push:
+    branches: ["probe/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows detector load
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@f520eceda224fe1a4aed5a2a27a194379a409996 # v6
+        with:
+          version: 10.12.4
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 22.20.0
+          cache: pnpm
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: 0.12.1
+      - run: pnpm install --frozen-lockfile
+      - run: uv python install 3.12
+      - name: Package capture runtime
+        shell: bash
+        run: uv run --python 3.12 --with-editable 'apps/capture-agent[vision]' --with pyinstaller python apps/desktop/scripts/build-agent.py
+      - name: Fetch pose model
+        shell: bash
+        run: uv run --python 3.12 --with ultralytics==8.4.137 python -c "from ultralytics import YOLO; YOLO('yolo26n-pose.pt')"
+      - name: Build accelerated pose model
+        shell: bash
+        run: uv run --python 3.12 --with ultralytics==8.4.137 --with openvino==2026.5.0 --with onnx --with onnxslim python -c "from ultralytics import YOLO; YOLO('yolo26n-pose.pt').export(format='openvino', dynamic=True, imgsz=960)"
+      - name: Prepare native video runtime
+        run: pnpm --dir apps/desktop runtime:prepare
+      - name: Libraries in the bundle
+        shell: bash
+        run: find apps/desktop/runtime/agent -iname "*iomp*" -o -iname "*vcomp*" -o -iname "libomp*" -o -iname "*gomp*" -o -iname "tbb*.dll" -o -iname "openvino_intel_*" -o -iname "openvino_auto*" | sed 's|.*/||' | sort
+      - name: Load as installed
+        shell: bash
+        run: apps/desktop/runtime/agent/courtvision-agent/courtvision-agent.exe --resources apps/desktop/runtime --self-test
+      - name: Load with idle threads told to sleep at once
+        shell: bash
+        env:
+          KMP_BLOCKTIME: "0"
+        run: apps/desktop/runtime/agent/courtvision-agent/courtvision-agent.exe --resources apps/desktop/runtime --self-test
+      - name: Load with a passive wait policy
+        shell: bash
+        env:
+          OMP_WAIT_POLICY: PASSIVE
+        run: apps/desktop/runtime/agent/courtvision-agent/courtvision-agent.exe --resources apps/desktop/runtime --self-test

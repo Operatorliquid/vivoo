@@ -112,6 +112,7 @@ class LocalAgentRuntime:
             "engine": getattr(detector, "engine", None),
             "device": getattr(detector, "engine_device_name", None),
             "threads": getattr(detector, "engine_threads", None),
+            "helper_threads": getattr(detector, "helper_threads", None),
             "target_fps": getattr(detector, "decode_fps", None),
             "fps": snapshot.get("gesture_inference_fps"),
             "inference_ms": snapshot.get("gesture_inference_ms"),
