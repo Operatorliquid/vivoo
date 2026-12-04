@@ -3,6 +3,8 @@ FROM python:3.12-slim
 WORKDIR /app
 
 # Apply Debian security fixes released after the base image was published.
+# opentelemetry-api 1.46.0 made get_logger() keyword-only while FastAPI's built-in
+# telemetry still calls it by position: with it every request fails. Keep it below.
 RUN apt-get update \
     && apt-get upgrade -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
@@ -16,7 +18,8 @@ RUN apt-get update \
     "pydantic>=2.10" \
     "psycopg[binary]>=3.2" \
     "boto3>=1.40" \
-    "cryptography>=45.0"
+    "cryptography>=45.0" \
+    "opentelemetry-api<1.46"
 
 COPY --chown=vivoo:vivoo apps/api/src ./src
 
