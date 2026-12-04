@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 
 from db.configuration import decode_detector_settings, encode_detector_settings
 from main import app
-from services.detector_presets import DETECTOR_PRESETS, detector_settings
+from services.detector_presets import DETECTOR_PRESETS, detector_settings, validate_overrides
 
 
 client = TestClient(app)
@@ -115,3 +115,10 @@ def test_open_arms_rule_and_second_look_are_switched_from_the_platform() -> None
     assert detector["gesture_second_look"] is False and detector["gesture_open_hold_seconds"] == 0.0
     assert detector["gesture_hold_seconds"] == DETECTOR_PRESETS["balanced"]["gesture_hold_seconds"]
     assert client.patch(path, json={"overrides": {"gesture_second_look": 1}}, headers=admin).status_code == 422
+
+
+def test_the_second_look_has_its_own_longer_holds() -> None:
+    balanced = DETECTOR_PRESETS["balanced"]
+    assert balanced["second_look_hold_seconds"] == 0.7 and balanced["second_look_open_hold_seconds"] == 0.5
+    assert balanced["gesture_hold_seconds"] == 0.5 and balanced["gesture_open_hold_seconds"] == 0.35   # live is untouched
+    assert validate_overrides({"second_look_open_hold_seconds": 0.7}) == {"second_look_open_hold_seconds": 0.7}

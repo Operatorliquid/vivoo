@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import os
 from pathlib import Path
 import threading
 import time
@@ -279,3 +280,40 @@ def test_recorder_moves_to_a_direct_camera_connection_when_the_relay_keeps_faili
     assert sources[0] == config.relay_rtsp_url
     assert sources[-1].startswith("rtsp://vivoo:secret@10.0.0.9")
     assert runtime.state.snapshot()["recording_source"] == "direct"
+
+
+def test_a_clip_ends_at_the_asked_moment_not_at_the_latest_recording(tmp_path: Path) -> None:
+    """A gesture confirmed 20 s late still gets the seconds around the gesture."""
+    commands: list[list[str]] = []
+
+    def runner(command, **_kwargs):
+        commands.append(command)
+        if command[0] == "ffprobe":
+            return SimpleNamespace(stdout="50.0")
+        Path(command[-1]).write_bytes(b"video")
+        return SimpleNamespace(stdout="")
+
+    recorder = LocalRecorder(tmp_path, runner=runner)
+    recorder.session_dir = tmp_path / "recordings" / "session-test" / "segments"
+    recorder.session_dir.mkdir(parents=True)
+    now = 1_800_000_000.0
+    for index in range(30):                      # 5-second segments; the last one ended "now"
+        path = recorder.session_dir / f"segment-{index:06d}.ts"
+        path.write_bytes(b"segment")
+        ended = now - 5 * (29 - index)
+        os.utime(path, (ended, ended))
+    joined: list[list[str]] = []
+    assemble = recorder._assemble
+    recorder._assemble = lambda segments, output, **kw: (joined.append([p.name for p in segments]), assemble(segments, output, **kw))[1]
+
+    recorder.export_recent_clip(tmp_path / "late.mp4", seconds=38, end_at=now - 22)
+
+    # the segment holding that moment ended 20 s ago (2 s after it): it is the last one used,
+    # and the cut stops those 2 s short of its end -> 50 - 2 - 38 = 10 s into the joined file
+    assert joined[-1][-1] == "segment-000025.ts" and len(joined[-1]) == 10
+    assert commands[-1][commands[-1].index("-ss") + 1] == "10.000"
+
+    # with no moment given it is still simply the most recent seconds
+    recorder.export_recent_clip(tmp_path / "recent.mp4", seconds=38)
+    assert joined[-1][-1] == "segment-000029.ts"
+    assert commands[-1][commands[-1].index("-ss") + 1] == "12.000"

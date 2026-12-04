@@ -129,6 +129,7 @@ class SecondLook:
         self.skipped = 0
         self.last_seconds = 0.0
         self.last_error = ""
+        self.confirmed_at: deque[str] = deque(maxlen=6)   # gesture moments it turned into highlights
 
     # -- called by the live detector ------------------------------------------------
 
@@ -171,7 +172,7 @@ class SecondLook:
         return {
             "requested": self.requested, "examined": self.examined, "confirmed": self.confirmed,
             "skipped": self.skipped, "last_seconds": round(self.last_seconds, 1),
-            "last_error": self.last_error or None,
+            "last_error": self.last_error or None, "confirmed_at": list(self.confirmed_at),
         }
 
     # -- background work -------------------------------------------------------------
@@ -189,6 +190,7 @@ class SecondLook:
                 self.last_seconds = time.monotonic() - started
                 if confidence is not None:
                     self.confirmed += 1
+                    self.confirmed_at.append(time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(doubt.at)))
                     self.on_confirmed(confidence, doubt.at)
             except Exception as error:  # a second look must never disturb the match
                 self.last_error = str(error)[:160]

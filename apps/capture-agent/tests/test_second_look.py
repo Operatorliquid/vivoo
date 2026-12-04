@@ -116,7 +116,7 @@ def test_a_clear_gesture_needs_no_second_look() -> None:
     now = time.monotonic()
     clear = [[seen()]] * 4 + [[seen(raised=True)]] * 10 + [[seen()]] * 6
     assert len(feed(monitor, clear, now - 2.0)) == 1
-    assert len(look.settled) == 1 and look.settled[0][1] == 5.0
+    assert len(look.settled) == 1 and look.settled[0][1] == 8.0   # what the highlight's clip covers after the gesture
     # The doubt came first (a quarter of a second in); the highlight settles it.
     assert len(look.requests) <= 1
     if look.requests:
@@ -292,3 +292,34 @@ def test_background_thread_confirms_and_survives_errors(tmp_path: Path) -> None:
         assert len(confirmed) == 2
     finally:
         look.stop()
+
+
+def test_the_second_look_asks_for_longer_holds_than_live() -> None:
+    from inference.monitor import GestureMonitor
+
+    live = GestureMonitor(None, lambda *_: None, lambda *_: None, hold_seconds=0.5, open_hold_seconds=0.35,
+                          second_look_hold_seconds=0.7, second_look_open_hold_seconds=0.5)
+    rules = live.fresh_rules()
+    assert (live.hold_seconds, live.open_hold_seconds) == (0.5, 0.35)        # live is untouched
+    assert (rules.hold_seconds, rules.open_hold_seconds) == (0.7, 0.5)
+
+    # never less than live, and no open-arms rule in the second look when live has none
+    same = GestureMonitor(None, lambda *_: None, lambda *_: None, hold_seconds=1.0, open_hold_seconds=0.0,
+                          second_look_hold_seconds=0.7, second_look_open_hold_seconds=0.5).fresh_rules()
+    assert same.hold_seconds == 1.0 and same._open_engine is None
+
+
+def test_a_confirmed_gesture_inside_an_existing_highlight_makes_no_second_one() -> None:
+    import time as clock
+    from inference.monitor import GestureMonitor
+
+    made: list[float] = []
+    monitor = GestureMonitor(None, lambda confidence, at: made.append(confidence), lambda *_: None, hold_seconds=0.5)
+    now = clock.time()
+    monitor._last_gesture_at = clock.monotonic() - 20          # a live highlight, 20 s ago
+
+    monitor.confirm(0.9, now - 15)      # another player, 5 s after it: already in that clip
+    monitor.confirm(0.9, now - 30)      # 10 s before it: in that clip too
+    assert made == []
+    monitor.confirm(0.95, now - 45)     # 25 s before it: its own point, its own highlight
+    assert made == [0.95]

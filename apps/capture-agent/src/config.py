@@ -76,6 +76,11 @@ class AgentConfig:
     # Doubtful gestures are judged again in the full-quality recording. Off
     # unless the platform turns it on for the camera.
     gesture_second_look: bool = False
+    # The second look asks for more than the live rules: its picture is clear
+    # enough to see the two arms of a smash "up" for an instant. Never less
+    # than the live hold; 0 means "the same as live".
+    second_look_hold_seconds: float = 0.7
+    second_look_open_hold_seconds: float = 0.5
     pose_open_bent_height_ratio: float = 0.35
     pose_open_bent_spread_ratio: float = 1.0
     pose_open_high_spread_ratio: float = 0.8
@@ -228,6 +233,10 @@ def load_config(path: Path) -> AgentConfig:
             payload.get("gesture_open_hold_seconds", defaults.gesture_open_hold_seconds)
         ),
         gesture_second_look=bool(payload.get("gesture_second_look", defaults.gesture_second_look)),
+        second_look_hold_seconds=float(payload.get("second_look_hold_seconds", defaults.second_look_hold_seconds)),
+        second_look_open_hold_seconds=float(
+            payload.get("second_look_open_hold_seconds", defaults.second_look_open_hold_seconds)
+        ),
         pose_open_bent_height_ratio=float(
             payload.get("pose_open_bent_height_ratio", defaults.pose_open_bent_height_ratio)
         ),
@@ -264,6 +273,8 @@ DETECTOR_SETTINGS: dict[str, tuple[type, float, float]] = {
     # 0 turns the open-arms rule off; it can never be shorter than 0.25 s.
     "gesture_open_hold_seconds": (float, 0.0, 5.0),
     "gesture_second_look": (bool, 0, 1),
+    "second_look_hold_seconds": (float, 0.0, 5.0),
+    "second_look_open_hold_seconds": (float, 0.0, 5.0),
     "pose_open_bent_height_ratio": (float, 0.1, 1.5),
     "pose_open_bent_spread_ratio": (float, 0.5, 3.0),
     "pose_open_high_spread_ratio": (float, 0.3, 3.0),

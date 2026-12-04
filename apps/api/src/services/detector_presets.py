@@ -54,6 +54,14 @@ _BALANCED: dict[str, Any] = {
     # light stream lost was confirmed with 0.98 confidence; the 60 doubts of an
     # 87-minute match produced no highlight.
     "gesture_second_look": True,
+    # What the second look asks for (app 0.9.19+), never less than the live
+    # rules. Its picture is clear enough to see both arms of a smash "open" for
+    # 0.35-0.45 s: with the live 0.35 s it made two false highlights in one
+    # match (reproduced, confidence 0.93). With 0.7 / 0.5 that smash is
+    # rejected and the two real gestures it rescued that day (far and mid
+    # court) are kept; with 0.7 / 0.7 the mid-court one is lost.
+    "second_look_hold_seconds": 0.7,
+    "second_look_open_hold_seconds": 0.5,
 }
 
 DETECTOR_PRESETS: dict[str, dict[str, Any]] = {
@@ -103,6 +111,8 @@ OVERRIDE_RANGES: dict[str, tuple[float, float]] = {
     "gesture_min_positive_ratio": (0.0, 1.0),
     "gesture_merge_window_seconds": (0.0, 60.0),
     "gesture_open_hold_seconds": (0.0, 5.0),
+    "second_look_hold_seconds": (0.0, 5.0),
+    "second_look_open_hold_seconds": (0.0, 5.0),
     "pose_open_bent_height_ratio": (0.1, 1.5),
     "pose_open_bent_spread_ratio": (0.5, 3.0),
     "pose_open_high_spread_ratio": (0.3, 3.0),

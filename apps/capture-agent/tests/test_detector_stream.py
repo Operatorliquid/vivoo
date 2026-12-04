@@ -135,9 +135,10 @@ def test_gesture_clip_waits_after_the_gesture_and_includes_it(tmp_path: Path) ->
     captured = {}
     done = threading.Event()
 
-    def clip(event, seconds=30):
+    def clip(event, seconds=30, end_at=None):
         captured["seconds"] = seconds
         captured["after"] = (event.buffer_end_at - event.occurred_at).total_seconds()
+        captured["ends_with_the_window"] = end_at == event.buffer_end_at.timestamp()
         done.set()
 
     runtime._queue_event_with_media = clip
@@ -145,6 +146,32 @@ def test_gesture_clip_waits_after_the_gesture_and_includes_it(tmp_path: Path) ->
     assert done.wait(timeout=3)
     assert captured["after"] == 0.3
     assert captured["seconds"] == 30.3
+    assert captured["ends_with_the_window"]      # the clip is cut around the gesture, whenever it is cut
+
+
+def test_a_gesture_confirmed_late_is_cut_at_once_around_the_gesture(tmp_path: Path) -> None:
+    """The second look confirms 20 s after the gesture: nothing left to wait for."""
+    import threading
+    import time
+    from datetime import datetime, timedelta, timezone
+
+    runtime = _runtime(tmp_path)
+    runtime.state.update(active_session_id="00000000-0000-0000-0000-000000000001")
+    runtime.flush_outbox = lambda: None
+    captured = {}
+    done = threading.Event()
+
+    def clip(event, seconds=30, end_at=None):
+        captured["end_at"] = end_at
+        done.set()
+
+    runtime._queue_event_with_media = clip
+    gesture = datetime.now(timezone.utc) - timedelta(seconds=20)
+    started = time.monotonic()
+    runtime._handle_gesture(0.95, gesture)
+    assert done.wait(timeout=3)
+    assert time.monotonic() - started < 2                       # it did not wait the 8 seconds again
+    assert abs(captured["end_at"] - (gesture.timestamp() + runtime.highlight_after_seconds)) < 0.01
 
 
 def test_decoded_frames_reach_the_live_view(tmp_path: Path) -> None:

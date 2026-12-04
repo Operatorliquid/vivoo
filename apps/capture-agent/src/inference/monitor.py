@@ -15,6 +15,11 @@ from inference.yolo_pose import PoseDetectorUnavailable, YoloPoseDetector
 # quarter of a second. Loose on purpose; the second look decides.
 DOUBT_HOLD_SECONDS = 0.25
 DOUBT_POSITIVE_RATIO = 0.5
+# A highlight holds the 30 seconds before its gesture and the 8 after. A gesture
+# the second look confirms inside that stretch is already in that clip (another
+# player celebrating the same point): it does not make a second highlight.
+COVERED_BEFORE_SECONDS = 15.0
+COVERED_AFTER_SECONDS = 8.0
 
 
 class GestureMonitor:
@@ -33,6 +38,8 @@ class GestureMonitor:
         merge_window_seconds: float = 5.0,
         minimum_positive_ratio: float = 0.0,
         open_hold_seconds: float = 0.0,
+        second_look_hold_seconds: float = 0.0,
+        second_look_open_hold_seconds: float = 0.0,
     ) -> None:
         self.detector = detector
         self.on_gesture = on_gesture
@@ -77,6 +84,12 @@ class GestureMonitor:
             max_positive_gap_seconds=max_positive_gap_seconds, merge_window_seconds=merge_window_seconds,
             minimum_positive_ratio=minimum_positive_ratio, open_hold_seconds=open_hold_seconds,
         )
+        # What the second look asks for: never less than the live rules.
+        self._second_look_rules = dict(
+            self._rules,
+            hold_seconds=max(hold_seconds, second_look_hold_seconds),
+            open_hold_seconds=max(open_hold_seconds, second_look_open_hold_seconds) if open_hold_seconds > 0 else 0.0,
+        )
         # Doubts (arms that look raised, unclear or brief) go to a second look
         # in the recording when one is attached (see ``inference.second_look``).
         self.second_look = None
@@ -96,8 +109,8 @@ class GestureMonitor:
         self.on_status(status, detail)
 
     def fresh_rules(self) -> "GestureMonitor":
-        """The same rules with a clean slate (the second look judges with them)."""
-        return GestureMonitor(None, lambda *_: None, lambda *_: None, **self._rules)  # type: ignore[arg-type]
+        """The second look's rules with a clean slate: the live ones, with its own longer holds."""
+        return GestureMonitor(None, lambda *_: None, lambda *_: None, **self._second_look_rules)  # type: ignore[arg-type]
 
     def attach_second_look(self, second_look) -> None:
         self.second_look = second_look
@@ -130,7 +143,7 @@ class GestureMonitor:
             if recent:
                 return None  # both rules can complete on the same celebration: one highlight
             if self.second_look is not None:
-                self.second_look.settle(self._time_of_day(at), self.merge_window_seconds)
+                self.second_look.settle(self._time_of_day(at), max(self.merge_window_seconds, COVERED_AFTER_SECONDS))
             return max(fired)
         if doubt and not recent and self.second_look is not None:
             place = self._doubt_engine.last_fired_place  # type: ignore[union-attr]
@@ -142,8 +155,10 @@ class GestureMonitor:
         """The second look found a real gesture at ``at`` (``time.time()``)."""
         steady = time.monotonic() - max(0.0, time.time() - at)
         with self._gesture_lock:
-            if self._last_gesture_at is not None and abs(steady - self._last_gesture_at) < self.merge_window_seconds:
-                return  # the live rules made that highlight meanwhile
+            if self._last_gesture_at is not None:
+                apart = steady - self._last_gesture_at
+                if abs(apart) < self.merge_window_seconds or -COVERED_BEFORE_SECONDS <= apart <= COVERED_AFTER_SECONDS:
+                    return  # that moment is already inside the highlight made meanwhile
             self._last_gesture_at = max(steady, self._last_gesture_at or steady)
         self.on_gesture(confidence, datetime.fromtimestamp(at, timezone.utc))
 

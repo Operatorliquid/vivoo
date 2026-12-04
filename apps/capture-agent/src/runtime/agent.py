@@ -26,7 +26,7 @@ from runtime.progressive import ProgressiveRecording
 from runtime.replays import LocalReplays
 
 
-AGENT_VERSION = "0.9.18"
+AGENT_VERSION = "0.9.19"
 # Folder mark: the server confirmed it has this whole match.
 UPLOADED_MARK = ".uploaded"
 # The keeper reports when the main cycle has been silent this many heartbeats.
@@ -146,6 +146,8 @@ class LocalAgentRuntime:
             minimum_positive_ratio=self.config.gesture_min_positive_ratio,
             merge_window_seconds=self.config.gesture_merge_window_seconds,
             open_hold_seconds=self.config.gesture_open_hold_seconds,
+            second_look_hold_seconds=self.config.second_look_hold_seconds,
+            second_look_open_hold_seconds=self.config.second_look_open_hold_seconds,
         )
         # The live view during a match is fed by the frames the detector decodes.
         monitor.detector.frame_tap = self.live_frames.publish
@@ -856,7 +858,9 @@ class LocalAgentRuntime:
                 return False
         return True
 
-    def _queue_event_with_media(self, event: NormalizedCaptureEvent, seconds: int = 30) -> None:
+    def _queue_event_with_media(
+        self, event: NormalizedCaptureEvent, seconds: int = 30, end_at: float | None = None,
+    ) -> None:
         with self._recording_lock:
             if not self.state.snapshot().get("active_session_id"):
                 raise ValueError("No hay un partido activo")
@@ -864,7 +868,10 @@ class LocalAgentRuntime:
             if not self.recorder.running:
                 raise ValueError("La cámara todavía no está grabando")
             source_path = self.config.resolved_storage_dir / "highlight-sources" / f"{event.source_id}.mp4"
-            self.recorder.export_recent_clip(source_path, seconds=seconds)
+            if end_at is None:
+                self.recorder.export_recent_clip(source_path, seconds=seconds)
+            else:
+                self.recorder.export_recent_clip(source_path, seconds=seconds, end_at=end_at)
             session_id = str(self.state.snapshot()["active_session_id"])
             self.outbox.enqueue(event, session_id=session_id, local_source_path=source_path)
             self.state.update(queued_events=self.outbox.pending_count())
@@ -1036,8 +1043,12 @@ class LocalAgentRuntime:
     ) -> None:
         # Keep recording past the gesture before cutting, outside the locks so
         # the recorder and later gestures are never held up meanwhile.
+        # A gesture the second look confirmed happened a while ago: its seconds
+        # are already recorded, so there is less (or nothing) to wait for.
         if event.buffer_end_at and event.buffer_end_at > event.occurred_at:
-            self._stop.wait((event.buffer_end_at - event.occurred_at).total_seconds())
+            remaining = (event.buffer_end_at - datetime.now(timezone.utc)).total_seconds()
+            if remaining > 0:
+                self._stop.wait(min(remaining, (event.buffer_end_at - event.occurred_at).total_seconds()))
         # Clip extraction is serialized because ffmpeg reads the same rolling
         # buffer, but valid gestures are queued as threads instead of being
         # silently discarded while the previous clip is still being assembled.
@@ -1045,6 +1056,7 @@ class LocalAgentRuntime:
             try:
                 self._queue_event_with_media(
                     event, seconds=HIGHLIGHT_BEFORE_SECONDS + self.highlight_after_seconds,
+                    end_at=event.buffer_end_at.timestamp() if event.buffer_end_at else None,
                 )
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                 self.state.update(last_error=f"No se pudo guardar el gesto: {error}")

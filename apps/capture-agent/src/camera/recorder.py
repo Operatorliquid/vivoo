@@ -173,18 +173,35 @@ class LocalRecorder:
             concat_path.unlink(missing_ok=True)
         return output_path
 
-    def export_recent_clip(self, output_path: Path, seconds: int = 30) -> Path:
-        """Freeze the most recent bounded window without interrupting capture."""
+    def _closed_segments(self) -> list[Path]:
+        segments = self.segment_files()
+        return segments[:-1] if self.running and len(segments) > 1 else segments
+
+    def export_recent_clip(self, output_path: Path, seconds: int = 30, end_at: float | None = None) -> Path:
+        """Freeze a bounded window without interrupting capture.
+
+        ``end_at`` (``time.time()``) is the moment the clip must end at: a
+        gesture confirmed late (the second look takes a while) still gets the
+        seconds around the gesture, not the ones around the confirmation.
+        Without it the clip is simply the most recent ``seconds``.
+        """
         if seconds <= 0:
             raise ValueError("seconds must be positive")
-        # The segment that contains the gesture is still open when the event
-        # arrives. Let FFmpeg roll once, then exclude only the new active file.
-        # This keeps the gesture itself inside the saved clip.
-        if self.running:
+        # The segment that contains the moment may still be open. Let FFmpeg
+        # roll once, then exclude only the new active file. A moment that is
+        # already inside closed segments needs no waiting.
+        closed = self._closed_segments()
+        recorded = bool(closed) and end_at is not None and closed[-1].stat().st_mtime >= end_at
+        if self.running and not recorded:
             time.sleep(self.SEGMENT_SECONDS + 0.75)
-        segments = self.segment_files()
-        if self.running and len(segments) > 1:
-            segments = segments[:-1]
+            closed = self._closed_segments()
+        segments = closed
+        behind = 0.0   # seconds of recording after the wanted end
+        if end_at is not None and segments:
+            # A closed segment was last written when it ended.
+            while len(segments) > 1 and segments[-2].stat().st_mtime >= end_at:
+                segments = segments[:-1]
+            behind = max(0.0, segments[-1].stat().st_mtime - end_at)
         segments = segments[-max(2, (seconds // self.SEGMENT_SECONDS) + 3):]
         if not segments:
             raise ValueError("Todavía no hay video suficiente para guardar el momento")
@@ -202,7 +219,7 @@ class LocalRecorder:
                 text=True,
             )
             duration = float(probe.stdout.strip())
-            start = max(0.0, duration - seconds)
+            start = max(0.0, duration - min(behind, self.SEGMENT_SECONDS) - seconds)
             self.runner(
                 [
                     "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
