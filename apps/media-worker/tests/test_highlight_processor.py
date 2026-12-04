@@ -274,3 +274,39 @@ def test_bursty_match_is_published_with_even_frames(tmp_path: Path) -> None:
 
 def test_frame_timing_flags() -> None:
     assert FrameTiming(0.04, 0.5).uneven and not FrameTiming(0.04, 0.01).uneven
+
+
+def test_the_club_mark_goes_top_right_in_a_box_of_its_own(tmp_path: Path) -> None:
+    from clipping.highlight_processor import club_mark_box_for
+
+    vivoo = tmp_path / "vivoo.png"; vivoo.write_bytes(b"png")
+    club = tmp_path / "club.png"; club.write_bytes(b"png")
+    assert club_mark_box_for(3840, 2160) == (614, 302)
+    assert club_mark_box_for(3840, 2160, fit_1080=True) == (306, 150)      # the same share of a 1080p clip
+    command = build_ffmpeg_command(ClipRequest(
+        tmp_path / "in.mp4", tmp_path / "out.mp4", 0, 38, vivoo, watermark_width=690,
+        club_mark_path=club, club_mark_box=club_mark_box_for(3840, 2160),
+    ))
+    graph = command[command.index("-filter_complex") + 1]
+    assert command.count("-i") == 3 and str(club) in command
+    # fitted into the box whatever its own size, and laid over the top-right corner
+    assert "[2:v]scale=w=614:h=302:force_original_aspect_ratio=decrease" in graph
+    assert "y=H*0.035" in graph and graph.endswith("[v]")
+    assert "overlay=x=W-w-W*0.025:y=H-h-H*0.035" in graph                  # vivoo's stays bottom right
+
+    # no club mark: exactly the command as it was
+    plain = build_ffmpeg_command(ClipRequest(tmp_path / "in.mp4", tmp_path / "out.mp4", 0, 38, vivoo, watermark_width=690))
+    assert plain.count("-i") == 2 and "[club]" not in plain[plain.index("-filter_complex") + 1]
+
+
+def test_the_worker_keeps_the_club_mark_as_a_file(tmp_path: Path) -> None:
+    import base64
+    from jobs.highlight_worker import HighlightWorker
+
+    worker = HighlightWorker(api=None, media_root=tmp_path)  # type: ignore[arg-type]
+    content = b"\\x89PNG fake picture"
+    first = worker._club_mark("data:image/png;base64," + base64.b64encode(content).decode())
+    assert first is not None and first.read_bytes() == content and first.suffix == ".png"
+    assert worker._club_mark("data:image/png;base64," + base64.b64encode(content).decode()) == first    # written once
+    assert worker._club_mark("") is None and worker._club_mark(None) is None
+    assert worker._club_mark("data:text/html;base64,AAAA") is None and worker._club_mark("data:image/png;base64,***") is None

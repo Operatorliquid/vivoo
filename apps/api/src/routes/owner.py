@@ -93,15 +93,19 @@ class ClubUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=2, max_length=80)
     city: str | None = Field(default=None, min_length=2, max_length=80)
     logo_data_url: str | None = Field(default=None, max_length=700_000)
+    # The club's own mark, burned on its highlights next to vivoo's (top right,
+    # at a size the platform decides). The app sends a PNG with a transparent
+    # background.
+    watermark_data_url: str | None = Field(default=None, max_length=700_000)
 
-    @field_validator("logo_data_url")
+    @field_validator("logo_data_url", "watermark_data_url")
     @classmethod
     def validate_logo_data_url(cls, value: str | None) -> str | None:
         if value in {None, ""}:
             return value
         allowed_prefixes = ("data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,")
         if not value.startswith(allowed_prefixes):
-            raise ValueError("El logo debe ser PNG, JPG o WebP")
+            raise ValueError("La imagen debe ser PNG, JPG o WebP")
         return value
 
 

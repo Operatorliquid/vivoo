@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import hashlib
 from pathlib import Path
 
 from clipping.highlight_processor import (
@@ -123,6 +125,7 @@ class HighlightWorker:
                 assemble_highlight(ClipRequest(
                     source_path, output_path, 0, max(1, int(job["duration_seconds"])), self.watermark_path,
                     fit_1080=job.get("video_quality") == "1080p",
+                    club_mark_path=self._club_mark(job.get("club_watermark_data_url")),
                 ))
             else:
                 raise RuntimeError(f"Tipo de procesamiento desconocido: {job_type}")
@@ -160,6 +163,31 @@ class HighlightWorker:
             if lane == "main":
                 release_background()
         return True
+
+    def _club_mark(self, data_url: object) -> Path | None:
+        """The club's mark as a file (kept by its content, so it is written once). None when there is none."""
+        try:
+            text = str(data_url or "")
+            if not text.startswith("data:image/") or ";base64," not in text:
+                return None
+            header, encoded = text.split(";base64,", 1)
+            extension = {"png": "png", "jpeg": "jpg", "webp": "webp"}.get(header.rsplit("/", 1)[-1])
+            if extension is None:
+                return None
+            content = base64.b64decode(encoded, validate=True)
+            if not content:
+                return None
+            folder = self.media_root / ".club-marks"
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / f"{hashlib.sha256(content).hexdigest()[:24]}.{extension}"
+            if not path.is_file() or path.stat().st_size != len(content):
+                temporary = path.with_suffix(path.suffix + ".tmp")
+                temporary.write_bytes(content)
+                temporary.replace(path)
+            return path
+        except Exception as error:   # never the reason a highlight fails
+            print(f"Club mark ignored: {error}", flush=True)
+            return None
 
     def _publish_thumbnail(self, output_key: str, output_path: Path) -> None:
         """Still picture for the library. Never fails the video it belongs to."""

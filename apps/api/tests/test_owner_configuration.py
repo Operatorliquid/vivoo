@@ -20,6 +20,13 @@ def test_owner_can_list_and_update_fields() -> None:
     assert club.json()['logo_data_url'] == logo
     assert client.get('/owner/dashboard', headers=headers).json()['club']['logo_data_url'] == logo
 
+    # the club's own mark for its videos: kept with the club, and it never touches the logo
+    mark = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg=='
+    marked = client.patch('/owner/club', headers=headers, json={'watermark_data_url': mark})
+    assert marked.status_code == 200 and marked.json()['watermark_data_url'] == mark and marked.json()['logo_data_url'] == logo
+    assert client.get('/owner/dashboard', headers=headers).json()['club']['watermark_data_url'] == mark
+    assert client.patch('/owner/club', headers=headers, json={'watermark_data_url': 'data:text/html;base64,AAAA'}).status_code == 422
+
     fields = client.get('/owner/fields', headers=headers)
     assert fields.status_code == 200
     assert len(fields.json()['items']) == 4

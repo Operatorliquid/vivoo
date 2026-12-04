@@ -392,7 +392,7 @@ export function useOwnerConsole(session: OwnerSession) {
     }
   }, [token, resync, announce]);
 
-  const saveClub = useCallback(async (payload: { name: string; city: string; logo_data_url: string }) => {
+  const saveClub = useCallback(async (payload: { name: string; city: string; logo_data_url: string; watermark_data_url?: string }) => {
     try {
       const updated = await updateOwnerClub(token, payload);
       setDashboard((current) => (current ? { ...current, club: updated } : current));

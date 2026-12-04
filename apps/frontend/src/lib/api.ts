@@ -118,7 +118,7 @@ export type AdminOverview = {
   };
   customers: AdminCustomer[];
 };
-export type OwnerClub = { id: string; name: string; city: string; logo_data_url: string; fields_count: number };
+export type OwnerClub = { id: string; name: string; city: string; logo_data_url: string; watermark_data_url?: string; fields_count: number };
 export type OwnerDashboard = {
   owner: OwnerUser;
   club: OwnerClub;
@@ -610,7 +610,7 @@ export function updateLocalDetectorConfig(cameraId: string, payload: LocalDetect
   });
 }
 
-export function updateOwnerClub(token: string, payload: Pick<OwnerClub, 'name' | 'city' | 'logo_data_url'>) {
+export function updateOwnerClub(token: string, payload: Pick<OwnerClub, 'name' | 'city' | 'logo_data_url' | 'watermark_data_url'>) {
   return request<OwnerClub>('/owner/club', { method: 'PATCH', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(payload) });
 }
 

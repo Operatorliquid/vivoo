@@ -191,7 +191,7 @@ class LocalStore:
         self.activity_events: list[dict[str, object]] = []
         self.monthly_favorites: list[MonthlyFavoriteRecord] = []
         club_id = str(DEMO_CLUB_ID) if self._seed_demo else str(uuid5(NAMESPACE_URL, f"tveo:club:{owner_id}"))
-        self.club = {"id": club_id, "name": "", "city": "", "logo_data_url": "", "public_slug": "", "fields_count": 4 if self._seed_demo else 0}
+        self.club = {"id": club_id, "name": "", "city": "", "logo_data_url": "", "watermark_data_url": "", "public_slug": "", "fields_count": 4 if self._seed_demo else 0}
         self.profile = {
             "id": owner_id,
             "email": email,
@@ -714,7 +714,7 @@ class LocalStore:
     def owner_clubs(self, owner_id: str) -> list[dict[str, object]]:
         if owner_id != self.profile["id"]:
             return []
-        return [{"id": self.club["id"], "name": self.club["name"], "status": "active", "city": self.club["city"], "logo_data_url": self.club.get("logo_data_url", ""), "fields_count": self.club["fields_count"]}]
+        return [{"id": self.club["id"], "name": self.club["name"], "status": "active", "city": self.club["city"], "logo_data_url": self.club.get("logo_data_url", ""), "watermark_data_url": self.club.get("watermark_data_url", ""), "fields_count": self.club["fields_count"]}]
 
     def update_owner_club(self, owner_id: str, payload: dict[str, object]) -> dict[str, object]:
         if owner_id != self.profile["id"]:
@@ -2026,6 +2026,8 @@ class LocalStore:
                 "duration_seconds": highlight.duration_seconds,
                 "output_storage_key": f"highlights/{highlight.id}.mp4",
                 "video_quality": self._video_quality(),
+                # The club's mark goes on its highlights, top right (empty: vivoo's only).
+                "club_watermark_data_url": str(self.club.get("watermark_data_url") or ""),
                 "evolution_instance": self._whatsapp_instance(),
                 "delivery_recipients": [] if self._whatsapp_paused() else [
                     {

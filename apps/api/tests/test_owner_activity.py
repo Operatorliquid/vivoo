@@ -34,7 +34,12 @@ def test_activity_tracks_recording_highlight_and_delivery_with_targets() -> None
     })
     assert captured.status_code == 202
 
+    from services.store import store
+    previous = store.club.get('watermark_data_url', '')
+    store.club['watermark_data_url'] = 'data:image/png;base64,iVBORw0KGgo='
     job = client.get('/worker/jobs/next', headers={'Authorization': 'Bearer courtvision-local-worker'}).json()
+    store.club['watermark_data_url'] = previous
+    assert job['club_watermark_data_url'] == 'data:image/png;base64,iVBORw0KGgo='     # the worker burns the club's mark too
     completed = client.post(f"/worker/jobs/{job['job_id']}/complete", json={
         'succeeded': True,
         'output_storage_key': job['output_storage_key'],

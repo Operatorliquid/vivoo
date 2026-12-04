@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { prepareWatermark } from '../../lib/watermark';
 import { Avatar, Button, Dialog, Icon, SelectField, TextField, ThemeToggle, useTheme } from '@courtvision/design-system';
 import { initialsOf } from '../../lib/court';
 import type { OwnerConsole } from '../../app/useOwnerConsole';
@@ -258,16 +259,22 @@ function ClubSection({ console: data }: { console: OwnerConsole }) {
   const [logoDataUrl, setLogoDataUrl] = useState(club?.logo_data_url ?? '');
   const [logoError, setLogoError] = useState('');
   const [processingLogo, setProcessingLogo] = useState(false);
+  const [markDataUrl, setMarkDataUrl] = useState(club?.watermark_data_url ?? '');
+  const [markError, setMarkError] = useState('');
+  const [processingMark, setProcessingMark] = useState(false);
   const [saving, setSaving] = useState(false);
   const logoInput = useRef<HTMLInputElement>(null);
+  const markInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setName(club?.name ?? '');
     setCity(club?.city ?? '');
     setLogoDataUrl(club?.logo_data_url ?? '');
-  }, [club?.name, club?.city, club?.logo_data_url]);
+    setMarkDataUrl(club?.watermark_data_url ?? '');
+  }, [club?.name, club?.city, club?.logo_data_url, club?.watermark_data_url]);
 
-  const dirty = name !== (club?.name ?? '') || city !== (club?.city ?? '') || logoDataUrl !== (club?.logo_data_url ?? '');
+  const dirty = name !== (club?.name ?? '') || city !== (club?.city ?? '') || logoDataUrl !== (club?.logo_data_url ?? '')
+    || markDataUrl !== (club?.watermark_data_url ?? '');
   const clubInitial = (name.trim() || club?.name?.trim() || 'C').charAt(0).toUpperCase();
 
   const chooseLogo = async (file: File | undefined) => {
@@ -281,6 +288,20 @@ function ClubSection({ console: data }: { console: OwnerConsole }) {
     } finally {
       setProcessingLogo(false);
       if (logoInput.current) logoInput.current.value = '';
+    }
+  };
+
+  const chooseMark = async (file: File | undefined) => {
+    if (!file) return;
+    setProcessingMark(true);
+    setMarkError('');
+    try {
+      setMarkDataUrl(await prepareWatermark(file));
+    } catch (error) {
+      setMarkError(error instanceof Error ? error.message : 'No pudimos preparar la marca de agua.');
+    } finally {
+      setProcessingMark(false);
+      if (markInput.current) markInput.current.value = '';
     }
   };
 
@@ -320,18 +341,45 @@ function ClubSection({ console: data }: { console: OwnerConsole }) {
           </div>
         </div>
 
+        <div className="club-branding">
+          <div className={`club-branding__preview club-branding__preview--video ${markDataUrl ? 'has-image' : ''}`} aria-label={markDataUrl ? 'Vista previa de la marca de agua sobre un video' : 'Sin marca de agua'}>
+            {markDataUrl ? <img src={markDataUrl} alt="Vista previa de la marca de agua" /> : <Icon name="imageUpload" size={20} />}
+          </div>
+          <div className="club-branding__body">
+            <div>
+              <b>Marca de agua para los videos</b>
+              <p>Se agrega arriba a la derecha de cada highlight nuevo, junto a la de vivoo. El tamaño lo define vivoo, igual para todos. Si la imagen tiene fondo liso, lo quitamos.</p>
+            </div>
+            <div className="club-branding__actions">
+              <input
+                ref={markInput}
+                className="u-visually-hidden"
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                aria-label="Elegir marca de agua para los videos"
+                onChange={(event) => void chooseMark(event.target.files?.[0])}
+              />
+              <Button type="button" variant="secondary" size="sm" iconBefore="imageUpload" loading={processingMark} onClick={() => markInput.current?.click()}>
+                {markDataUrl ? 'Cambiar marca' : 'Subir marca'}
+              </Button>
+              {markDataUrl ? <Button type="button" variant="ghost" size="sm" onClick={() => { setMarkDataUrl(''); setMarkError(''); }}>Quitar</Button> : null}
+            </div>
+            {markError ? <p className="club-branding__error"><Icon name="warning" size={14} />{markError}</p> : null}
+          </div>
+        </div>
+
         <div className="config-row">
           <TextField label="Nombre del club" value={name} onChange={(event) => setName(event.target.value)} placeholder="Club Central" />
           <TextField label="Ciudad" value={city} onChange={(event) => setCity(event.target.value)} placeholder="Buenos Aires" />
         </div>
         <div className="config-actions">
-          {dirty ? <Button variant="ghost" size="sm" onClick={() => { setName(club?.name ?? ''); setCity(club?.city ?? ''); setLogoDataUrl(club?.logo_data_url ?? ''); setLogoError(''); }}>Descartar</Button> : <span />}
+          {dirty ? <Button variant="ghost" size="sm" onClick={() => { setName(club?.name ?? ''); setCity(club?.city ?? ''); setLogoDataUrl(club?.logo_data_url ?? ''); setLogoError(''); setMarkDataUrl(club?.watermark_data_url ?? ''); setMarkError(''); }}>Descartar</Button> : <span />}
           <Button
             variant="primary"
             size="sm"
-            disabled={!dirty || !name.trim() || processingLogo}
+            disabled={!dirty || !name.trim() || processingLogo || processingMark}
             loading={saving}
-            onClick={async () => { setSaving(true); await data.actions.saveClub({ name: name.trim(), city: city.trim(), logo_data_url: logoDataUrl }); setSaving(false); }}
+            onClick={async () => { setSaving(true); await data.actions.saveClub({ name: name.trim(), city: city.trim(), logo_data_url: logoDataUrl, watermark_data_url: markDataUrl }); setSaving(false); }}
           >
             Guardar club
           </Button>

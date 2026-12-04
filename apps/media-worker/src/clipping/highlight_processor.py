@@ -21,6 +21,10 @@ class ClipRequest:
     watermark_width: int | None = None
     # 1080p plan: the clip is reduced to 1080p (4K plan keeps the camera's size).
     fit_1080: bool = False
+    # The club's own mark, top right. Whatever the picture it uploaded, it is
+    # fitted into the same box (``club_mark_box``) so it looks alike everywhere.
+    club_mark_path: Path | None = None
+    club_mark_box: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -54,11 +58,29 @@ ENCODE_ARGS = [
 ]
 
 
+# The club's mark sits top right, inside a box of 16% of the width by 14% of the
+# height: a square logo and a wide one end up with a similar weight, and the
+# size never depends on the picture the club uploaded.
+CLUB_MARK_WIDTH = 0.16
+CLUB_MARK_HEIGHT = 0.14
+CLUB_MARK_OPACITY = 0.92
+
+
+def club_mark_box_for(width: int, height: int, fit_1080: bool = False) -> tuple[int, int]:
+    """Box (even width and height) the club's mark is fitted into, for a source of that size."""
+    if fit_1080:
+        factor = min(1.0, 1920 / max(width, 1), 1920 / max(height, 1))
+        width, height = int(width * factor), int(height * factor)
+    return max(2, int(width * CLUB_MARK_WIDTH) // 2 * 2), max(2, int(height * CLUB_MARK_HEIGHT) // 2 * 2)
+
+
 def _watermark_args(
     watermark_path: Path,
     duration_seconds: int | None = None,
     fit_1080: bool = False,
     mark_width: int | None = None,
+    club_mark_path: Path | None = None,
+    club_mark_box: tuple[int, int] | None = None,
 ) -> list[str]:
     if not watermark_path.is_file():
         raise FileNotFoundError(f"Marca de agua no encontrada: {watermark_path}")
@@ -69,10 +91,26 @@ def _watermark_args(
         source = f"[0:v]{FIT_1080}[src];" if fit_1080 else ""
         base = "[src]" if fit_1080 else "[0:v]"
         args = ["-i", str(watermark_path)]
+        club = club_mark_path is not None and club_mark_box is not None and club_mark_path.is_file()
         filter_graph = (
             f"{source}[1:v]scale={int(mark_width)}:-2,format=rgba,colorchannelmixer=aa=0.82[wm];"
-            f"{base}[wm]overlay=x=W-w-W*0.025:y=H-h-H*0.035:format=yuv420[v]"
+            f"{base}[wm]overlay=x=W-w-W*0.025:y=H-h-H*0.035:format=yuv420[{'marked' if club else 'v'}]"
         )
+        if club:
+            box_width, box_height = club_mark_box  # type: ignore[misc]
+            args.extend(["-i", str(club_mark_path)])
+            # A soft dark halo under the mark keeps white lettering readable
+            # over a bright wall; it is the mark's own shape, blurred.
+            blur = max(2.0, box_height * 0.03)
+            pad = int(blur * 3) // 2 * 2 + 2
+            filter_graph += (
+                f";[2:v]scale=w={int(box_width)}:h={int(box_height)}:force_original_aspect_ratio=decrease:flags=lanczos,"
+                f"format=rgba,pad=w=iw+{2 * pad}:h=ih+{2 * pad}:x={pad}:y={pad}:color=black@0,split[clubA][clubB];"
+                f"[clubB]colorchannelmixer=rr=0:gg=0:bb=0:aa=0.55,gblur=sigma={blur:.1f}[halo];"
+                f"[clubA]colorchannelmixer=aa={CLUB_MARK_OPACITY}[club];"
+                f"[marked][halo]overlay=x=W-w-W*0.025+{pad}:y=H*0.035-{pad}:format=yuv420[shaded];"
+                f"[shaded][club]overlay=x=W-w-W*0.025+{pad}:y=H*0.035-{pad}:format=yuv420[v]"
+            )
         args.extend(["-filter_complex", filter_graph, "-map", "[v]", "-map", "0:a?"])
         if duration_seconds is not None:
             args.extend(["-t", str(duration_seconds)])
@@ -120,7 +158,7 @@ def build_ffmpeg_command(request: ClipRequest) -> list[str]:
     if request.watermark_path is not None:
         command.extend(_watermark_args(
             request.watermark_path, request.duration_seconds, mark_width=request.watermark_width,
-            fit_1080=request.fit_1080,
+            fit_1080=request.fit_1080, club_mark_path=request.club_mark_path, club_mark_box=request.club_mark_box,
         ))
     else:
         command.extend([
@@ -414,7 +452,10 @@ def assemble_highlight(request: ClipRequest) -> Path:
     if request.watermark_path is not None and request.watermark_width is None:
         size = video_size(request.source_path)
         if size is not None:
-            request = replace(request, watermark_width=mark_width_for(*size, fit_1080=request.fit_1080))
+            request = replace(
+                request, watermark_width=mark_width_for(*size, fit_1080=request.fit_1080),
+                club_mark_box=club_mark_box_for(*size, fit_1080=request.fit_1080) if request.club_mark_path else None,
+            )
     # Frames that arrived in bursts are spaced evenly first; otherwise the
     # encoder drops the ones that share a timestamp and the clip stutters.
     evened = even_timestamps(
@@ -424,7 +465,15 @@ def assemble_highlight(request: ClipRequest) -> Path:
         request = replace(request, source_path=evened)
     try:
         # 4K re-encoding runs near 2x real time on the server; leave ample margin.
-        _run(build_ffmpeg_command(request), max(900, request.duration_seconds * 30), "el highlight")
+        try:
+            _run(build_ffmpeg_command(request), max(900, request.duration_seconds * 30), "el highlight")
+        except RuntimeError as error:
+            if request.club_mark_path is None:
+                raise
+            # A club picture FFmpeg cannot read must never cost the players their highlight.
+            print(f"Club mark left out: {error}", flush=True)
+            request = replace(request, club_mark_path=None, club_mark_box=None)
+            _run(build_ffmpeg_command(request), max(900, request.duration_seconds * 30), "el highlight")
     finally:
         if evened is not None:
             evened.unlink(missing_ok=True)
