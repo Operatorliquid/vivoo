@@ -81,6 +81,7 @@ class YoloPoseDetector:
         open_high_spread_ratio: float = 0.0,
         engine_device: str = "auto",
         inference_threads: int = 0,
+        torch_threads: int = 1,
     ) -> None:
         # Where the accelerated engine runs: "auto" (it chooses), "cpu" or "gpu"
         # (the processor's integrated graphics). ``inference_threads`` caps the
@@ -89,6 +90,13 @@ class YoloPoseDetector:
         # the computer until it slows itself down.
         self.engine_device = engine_device if engine_device in {"auto", "cpu", "gpu"} else "auto"
         self.inference_threads = max(0, int(inference_threads))
+        # Threads of the library that prepares each picture and reads the
+        # result (0 = leave them alone). It takes one per core by default and,
+        # on Windows, each keeps spinning for a fifth of a second after every
+        # frame: at the live pace they never rest, and a computer with eight
+        # threads sits at 100% while the inference waits for a free core.
+        self.torch_threads = max(0, int(torch_threads))
+        self.helper_threads: int | None = None          # what that library really uses
         self.engine_device_name: str | None = None      # what it actually runs on, e.g. "CPU" or "GPU.0"
         self.engine_threads: int | None = None
         self.far_zoom = far_zoom
@@ -171,6 +179,7 @@ class YoloPoseDetector:
                     if self._tune_openvino(model, accelerated):
                         self._warm_up(model)      # proves the re-compiled engine works too
                     self._model, self.engine, self.engine_error = model, "openvino", failed
+                    self._calm_helper_threads()
                     return self._model
                 except Exception as error:
                     failed = str(error)[:200] or error.__class__.__name__
@@ -180,6 +189,22 @@ class YoloPoseDetector:
         self._model = YOLO(self.model_name)
         self.engine = "torch"
         return self._model
+
+    def _calm_helper_threads(self) -> None:
+        """One helper thread once the accelerated engine does the inference.
+
+        Called after the warm-up: preparing the first prediction is when the
+        library sets its own thread count. Not applied to the standard engine,
+        which runs the inference itself on those threads.
+        """
+        try:
+            import torch
+
+            if self.torch_threads > 0:
+                torch.set_num_threads(self.torch_threads)
+            self.helper_threads = int(torch.get_num_threads())
+        except Exception:
+            self.helper_threads = None
 
     def _tune_openvino(self, model: object, folder: Path) -> bool:
         """Cap the processor threads of the compiled engine and note where it runs.
