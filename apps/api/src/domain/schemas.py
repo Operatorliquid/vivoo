@@ -212,6 +212,8 @@ class HeartbeatRequest(BaseModel):
     recording_error: str | None = Field(default=None, max_length=300)
     # Remote view of the club PC: recorder, pending uploads, last errors.
     diagnostics: dict[str, str | int | float | bool | None] | None = None
+    # Health of the club PC (processor, link to the camera, suspensions).
+    health: dict[str, Any] | None = None
 
 
 class AgentCameraConfig(BaseModel):

@@ -89,6 +89,8 @@ def _customer_view(
                 "detector_fps": float(camera.get("detector_fps") or 0.0),
                 "detector_preset": normalize_preset(camera.get("detector_preset")),
                 "last_seen_at": camera.get("agent_last_seen_at"),
+                "agent_version": camera.get("agent_version"),
+                "health": camera.get("agent_health") if isinstance(camera.get("agent_health"), dict) else None,
             },
         })
 

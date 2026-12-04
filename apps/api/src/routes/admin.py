@@ -1,4 +1,5 @@
 import logging
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -10,6 +11,7 @@ from auth.dependencies import bearer, get_current_admin
 from routes.auth import LoginRequest, LoginResponse, OwnerUser
 from services.admin_store import admin_store
 from services.detector_presets import detector_settings
+from services.health_log import health_log
 from services.evolution_service import evolution_service
 from services.media_storage import media_storage
 from services.platform_settings import SHARED_WHATSAPP_INSTANCE, platform_settings
@@ -191,6 +193,25 @@ def update_camera_detector(
         "detector_far_zone": camera["detector_far_zone"],
         "detector_overrides": camera["detector_overrides"],
         "detector": detector_settings(camera),
+    }
+
+
+@router.get("/customers/{customer_id}/cameras/{camera_id}/health")
+def camera_health_history(
+    customer_id: str,
+    camera_id: str,
+    hours: int = 24,
+    _current_admin: dict[str, str] = Depends(get_current_admin),
+):
+    """Health history of a club computer: one sample per minute plus its silences."""
+    _customer_or_404(customer_id)
+    since = datetime.now(timezone.utc) - timedelta(hours=max(1, min(hours, 24 * 14)))
+    entries = health_log.read(camera_id, since)
+    return {
+        "camera_id": camera_id,
+        "since": since.isoformat(timespec="seconds"),
+        "events": [entry for entry in entries if entry.get("event")],
+        "samples": [entry for entry in entries if not entry.get("event")],
     }
 
 

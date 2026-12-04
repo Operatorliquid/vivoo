@@ -19,11 +19,12 @@ from inference.yolo_pose import YoloPoseDetector
 from local.live_frames import LiveFrames
 from local.outbox import EventOutbox
 from local.state import StateStore
+from runtime.health import HealthMonitor
 from runtime.progressive import ProgressiveRecording
 from runtime.replays import LocalReplays
 
 
-AGENT_VERSION = "0.9.16"
+AGENT_VERSION = "0.9.17"
 
 # Below this rate a one-second gesture can fall between analysed frames.
 DETECTOR_MIN_FPS = 2.5
@@ -65,6 +66,36 @@ class LocalAgentRuntime:
         self._recording_failures_session = ""
         self._recording_direct = False
         self._substream_failures = 0
+        self.health = HealthMonitor(
+            config.resolved_storage_dir,
+            camera_address=self._camera_address,
+            latest_segment=self._latest_finished_segment,
+        )
+        self._near_misses: list[dict[str, object]] = []
+        self._near_miss_count = 0
+
+    def _camera_address(self) -> tuple[str, int] | None:
+        camera = self.config.camera
+        return (camera.host, int(camera.rtsp_port)) if camera.host else None
+
+    def _latest_finished_segment(self) -> Path | None:
+        """Newest recording segment FFmpeg has already closed (the last one is still open)."""
+        if not self.recorder.running:
+            return None
+        segments = self.recorder.segment_files()
+        return segments[-2] if len(segments) >= 2 else None
+
+    def _health_report(self) -> dict[str, object]:
+        report = self.health.snapshot()
+        feed = getattr(self.gesture_monitor.detector, "feed", None)
+        if feed is not None and self.gesture_monitor.running:
+            report["detector_feed"] = feed.take_stats()
+        fresh = self.gesture_monitor.take_near_misses()
+        self._near_miss_count += len(fresh)
+        self._near_misses = (self._near_misses + fresh)[-8:]
+        report["near_miss_count"] = self._near_miss_count
+        report["near_misses"] = list(self._near_misses)
+        return report
 
     def _build_gesture_monitor(self) -> GestureMonitor:
         roi = normalize_roi(self.config.pose_roi)
@@ -85,6 +116,9 @@ class LocalAgentRuntime:
                 shoulder_confidence_factor=self.config.pose_shoulder_confidence_factor,
                 max_arm_asymmetry_ratio=self.config.pose_max_arm_asymmetry_ratio,
                 min_wrist_height_ratio=self.config.pose_min_wrist_height_ratio,
+                open_bent_height_ratio=self.config.pose_open_bent_height_ratio,
+                open_bent_spread_ratio=self.config.pose_open_bent_spread_ratio,
+                open_high_spread_ratio=self.config.pose_open_high_spread_ratio,
             ),
             on_gesture=self._handle_gesture,
             on_status=self._gesture_status,
@@ -97,6 +131,7 @@ class LocalAgentRuntime:
             max_positive_gap_seconds=self.config.gesture_max_gap_seconds,
             minimum_positive_ratio=self.config.gesture_min_positive_ratio,
             merge_window_seconds=self.config.gesture_merge_window_seconds,
+            open_hold_seconds=self.config.gesture_open_hold_seconds,
         )
         # The live view during a match is fed by the frames the detector decodes.
         monitor.detector.frame_tap = self.live_frames.publish
@@ -225,6 +260,12 @@ class LocalAgentRuntime:
             video_height=height or None,
         )
 
+    def _safe_health_report(self) -> dict[str, object] | None:
+        try:
+            return self._health_report()
+        except Exception:  # the report must never cost a heartbeat
+            return None
+
     def _heartbeat(self, status: str) -> None:
         if self.api is None:
             self.state.update(last_error="Falta vincular el agente con la plataforma cloud")
@@ -261,6 +302,7 @@ class LocalAgentRuntime:
                     "last_error": str(snapshot.get("last_error") or "")[:240] or None,
                     "recorder_log": (self.recorder.last_error() or None) if hasattr(self.recorder, "last_error") else None,
                 },
+                health=self._safe_health_report(),
             )
             self.state.update(last_heartbeat_at=datetime.now(timezone.utc).isoformat(), last_error=None)
         except AgentApiError as error:
@@ -945,6 +987,7 @@ class LocalAgentRuntime:
         self._sync_gesture_monitor()
 
     def run_background(self) -> None:
+        self.health.start()
         threading.Thread(target=self.watch_recording, name="recording-watchdog", daemon=True).start()
         threading.Thread(target=self.watch_progressive_upload, name="progressive-upload", daemon=True).start()
         try:
@@ -972,5 +1015,6 @@ class LocalAgentRuntime:
 
     def stop(self) -> None:
         self._stop.set()
+        self.health.stop()
         self.gesture_monitor.stop()
         self.stop_recording()

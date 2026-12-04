@@ -2,13 +2,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import os
 from pathlib import Path
 import threading
 import time
 
-from camera.frames import stream_bgr_frames
+from camera.frames import FramePacer, stream_timed_frames
 from inference.arms_up import PoseAssessment, assess_arms_up
 
 
@@ -35,6 +35,8 @@ class PosePerson:
     right_wrist: tuple[float, float] | None = None
     local_motion_score: float = 0.0
     center: tuple[float, float] | None = None
+    # Arms wide open in a V (see ``assess_arms_up``): judged by its own, shorter hold.
+    open_arms: bool = False
 
 
 @dataclass(frozen=True)
@@ -45,6 +47,9 @@ class PoseFrame:
     tracked_people: int = 0
     inference_ms: float = 0.0
     persons: tuple[PosePerson, ...] = ()
+    # When the frame was filmed, on a steady clock (live sources only): frames
+    # that arrived in a burst keep the spacing they were filmed with.
+    observed_at: float | None = None
 
 
 class YoloPoseDetector:
@@ -65,6 +70,9 @@ class YoloPoseDetector:
         shoulder_confidence_factor: float = 0.5,
         max_arm_asymmetry_ratio: float = 0.45,
         min_wrist_height_ratio: float = 0.0,
+        open_bent_height_ratio: float = 0.0,
+        open_bent_spread_ratio: float = 0.0,
+        open_high_spread_ratio: float = 0.0,
     ) -> None:
         self.far_zoom = far_zoom
         self.far_zone = far_zone
@@ -77,6 +85,8 @@ class YoloPoseDetector:
         self.frame_tap = None
         self.frame_size: tuple[int, int] | None = None
         self.decode_fps = 5
+        # Steadiness of the live feed (bursts, silences); read by the health report.
+        self.feed: FramePacer | None = None
         self.person_confidence = person_confidence
         self.keypoint_confidence = keypoint_confidence
         self.rotation_degrees = rotation_degrees
@@ -96,6 +106,9 @@ class YoloPoseDetector:
             shoulder_confidence_factor=shoulder_confidence_factor,
             max_arm_asymmetry_ratio=max_arm_asymmetry_ratio,
             min_wrist_height_ratio=min_wrist_height_ratio,
+            open_bent_height_ratio=open_bent_height_ratio,
+            open_bent_spread_ratio=open_bent_spread_ratio,
+            open_high_spread_ratio=open_high_spread_ratio,
         )
 
     def _load_model(self):
@@ -136,6 +149,7 @@ class YoloPoseDetector:
         source: str,
         stop_event: threading.Event,
         clock: Callable[[], float] = time.monotonic,
+        realtime: bool = False,
     ) -> Iterator[PoseFrame]:
         model = self._load_model()
         self._builder.reset()
@@ -153,7 +167,8 @@ class YoloPoseDetector:
             # The light stream is analysed at its own size: enlarging it first
             # costs time and adds no detail.
             detector_width, detector_height = self.frame_size
-        for frame in stream_bgr_frames(
+        self.feed = FramePacer(self.decode_fps)
+        for frame, filmed_at in stream_timed_frames(
             source,
             stop_event,
             width=detector_width,
@@ -161,16 +176,20 @@ class YoloPoseDetector:
             fps=self.decode_fps,
             rotation_degrees=self.rotation_degrees,
             on_frame=self.frame_tap,
+            realtime=realtime,
+            pacer=self.feed,
         ):
             if stop_event.is_set():
                 break
-            now = clock()
+            # Live frames carry the moment they were filmed; files use the clock.
+            now = filmed_at if filmed_at is not None else clock()
             reference_frame = reference_for(frame_history, now)
             remember_frame(frame_history, now, frame)
             inference_started = time.perf_counter()
             people = self.detect(model, frame)
             inference_ms = (time.perf_counter() - inference_started) * 1000
-            yield self._builder.build(people, frame, reference_frame, inference_ms)
+            built = self._builder.build(people, frame, reference_frame, inference_ms)
+            yield replace(built, observed_at=filmed_at) if filmed_at is not None else built
 
     def detect(self, model: object, frame: object) -> list[RawPerson]:
         """Run the full-frame pass and, when enabled, the zoomed pass over the far band."""
@@ -347,6 +366,9 @@ class PoseFrameBuilder:
         shoulder_confidence_factor: float = 0.5,
         max_arm_asymmetry_ratio: float = 0.45,
         min_wrist_height_ratio: float = 0.0,
+        open_bent_height_ratio: float = 0.0,
+        open_bent_spread_ratio: float = 0.0,
+        open_high_spread_ratio: float = 0.0,
     ) -> None:
         self.keypoint_confidence = keypoint_confidence
         self.roi = roi
@@ -355,6 +377,9 @@ class PoseFrameBuilder:
         self.shoulder_confidence_factor = shoulder_confidence_factor
         self.max_arm_asymmetry_ratio = max_arm_asymmetry_ratio
         self.min_wrist_height_ratio = min_wrist_height_ratio
+        self.open_bent_height_ratio = open_bent_height_ratio
+        self.open_bent_spread_ratio = open_bent_spread_ratio
+        self.open_high_spread_ratio = open_high_spread_ratio
 
     def reset(self) -> None:
         return
@@ -379,6 +404,9 @@ class PoseFrameBuilder:
                 shoulder_confidence_factor=self.shoulder_confidence_factor,
                 max_arm_asymmetry_ratio=self.max_arm_asymmetry_ratio,
                 min_wrist_height_ratio=self.min_wrist_height_ratio,
+                open_bent_height_ratio=self.open_bent_height_ratio,
+                open_bent_spread_ratio=self.open_bent_spread_ratio,
+                open_high_spread_ratio=self.open_high_spread_ratio,
             )
             for person in keypoint_sets
         ]
@@ -398,6 +426,7 @@ class PoseFrameBuilder:
                     assessment.body_height_ratio,
                 ),
                 center=assessment.center,
+                open_arms=assessment.open_arms,
             )
             for assessment in assessments
             if assessment.center is not None

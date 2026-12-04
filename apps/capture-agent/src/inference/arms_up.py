@@ -24,6 +24,9 @@ class PoseAssessment:
     right_wrist: tuple[float, float] | None = None
     wrist_spread_ratio: float = 0.0
     arm_asymmetry_ratio: float = 0.0
+    # Arms wide open in a clear V: a pose so unlike a shot that it may be held
+    # for less time, and with the arms somewhat bent (see ``open_bent_*``).
+    open_arms: bool = False
 
 
 def assess_arms_up(
@@ -38,6 +41,9 @@ def assess_arms_up(
     shoulder_confidence_factor: float = 1.0,
     max_arm_asymmetry_ratio: float = 0.0,
     min_wrist_height_ratio: float = 0.0,
+    open_bent_height_ratio: float = 0.0,
+    open_bent_spread_ratio: float = 0.0,
+    open_high_spread_ratio: float = 0.0,
 ) -> PoseAssessment:
     """Evaluate one COCO-17 pose using body-relative geometry.
 
@@ -126,20 +132,38 @@ def assess_arms_up(
     # wrists end up clearly above the head, measured in torso heights.
     high_enough = min_wrist_height_ratio <= 0 or min(wrist_lifts) >= min_wrist_height_ratio
 
-    raised = (
-        high_enough
-        and float(left_wrist[1]) < float(left_shoulder[1]) - vertical_margin
+    arms_up = (
+        float(left_wrist[1]) < float(left_shoulder[1]) - vertical_margin
         and float(right_wrist[1]) < float(right_shoulder[1]) - vertical_margin
         and float(left_elbow[1]) < float(left_shoulder[1]) - body_scale * min_elbow_lift_ratio
         and float(right_elbow[1]) < float(right_shoulder[1]) - body_scale * min_elbow_lift_ratio
         and symmetric
         and float(left_wrist[1]) < float(left_elbow[1]) - body_scale * 0.05
         and float(right_wrist[1]) < float(right_elbow[1]) - body_scale * 0.05
+        and inside_roi
+        and body_height_ratio >= min_person_height_ratio
+    )
+    raised = (
+        arms_up
+        and high_enough
         # A deliberate Vivoo gesture is a visible V. During smashes both hands
         # can rise briefly, but they normally converge around the racket.
         and wrist_spread_ratio >= min_wrist_spread_ratio
-        and inside_roi
-        and body_height_ratio >= min_person_height_ratio
+    )
+    # Arms wide open. Two ways to qualify, both measured on club matches:
+    # bent arms with the wrists very far apart (a celebration with the elbows
+    # out), or stretched arms a little less apart. Hands that converge on the
+    # racket, as in every overhead shot, never get here.
+    lowest_wrist = min(wrist_lifts)
+    open_arms = arms_up and (
+        (
+            open_bent_spread_ratio > 0 and open_bent_height_ratio > 0
+            and lowest_wrist >= open_bent_height_ratio and wrist_spread_ratio >= open_bent_spread_ratio
+        )
+        or (
+            open_high_spread_ratio > 0 and min_wrist_height_ratio > 0
+            and lowest_wrist >= min_wrist_height_ratio and wrist_spread_ratio >= open_high_spread_ratio
+        )
     )
     return PoseAssessment(
         raised,
@@ -151,4 +175,5 @@ def assess_arms_up(
         normalized_right_wrist,
         wrist_spread_ratio,
         arm_asymmetry_ratio,
+        open_arms,
     )

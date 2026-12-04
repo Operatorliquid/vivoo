@@ -15,7 +15,7 @@ from security.secret_cipher import SecretCipher
 # API restart too, which version a club PC runs and how it is doing.
 CAMERA_EXTRA_KEYS = (
     "detector_preset", "detector_far_zone", "detector_overrides",
-    "agent_version", "agent_diagnostics", "recording_error",
+    "agent_version", "agent_diagnostics", "recording_error", "agent_health",
 )
 
 

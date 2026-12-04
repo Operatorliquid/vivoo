@@ -82,6 +82,27 @@ class GestureEngine:
         self._runs: list[_Run] = []
         self._history: deque[_Snapshot] = deque()
         self._last_fired_at: float | None = None
+        # Raised arms that did not become a highlight, and why. They are only
+        # reported: reviewing them against a match tells whether the rule is
+        # losing real gestures.
+        self.near_misses: deque[dict[str, object]] = deque(maxlen=20)
+
+    def _near_miss(self, run: _Run) -> None:
+        seconds = run.last_seen_at - run.started_at
+        if run.positives < 2 or seconds < 0.15:
+            return  # a lone detection is noise, not an attempt
+        if seconds < self.hold_seconds:
+            reason = "short"
+        elif run.motion_peak < self.minimum_local_motion:
+            reason = "still"
+        elif run.lift is not None and run.lift < self.minimum_wrist_lift_ratio:
+            reason = "no_lift"
+        else:
+            reason = "intermittent"
+        self.near_misses.append({
+            "at": run.last_seen_at, "seconds": round(seconds, 2), "reason": reason,
+            "seen": run.positives, "frames": run.frames,
+        })
 
     @staticmethod
     def _radius(person: PosePerson) -> float:
@@ -156,6 +177,8 @@ class GestureEngine:
             idle = now - run.last_seen_at
             if idle > (self.release_seconds if run.fired else self.max_positive_gap_seconds):
                 self._runs.remove(run)
+                if not run.fired:
+                    self._near_miss(run)
                 continue
             if run.fired or idle > 0 or now - run.started_at < self.hold_seconds:
                 continue

@@ -255,6 +255,7 @@
 .admin-courts__name b, .admin-courts__name small { display: block; }
 .admin-courts__name b { font-size: var(--text-sm); }
 .admin-courts__name small, .admin-courts__seen { margin-top: 3px; color: var(--text-muted); font-size: var(--text-xs); }
+.admin-courts__health { grid-column: 2 / -1; margin-top: calc(var(--space-2) * -1); color: var(--text-muted); font-size: var(--text-xs); line-height: 1.5; overflow-wrap: anywhere; }
 .admin-camera-state, .admin-recording-state { display: inline-flex; align-items: center; gap: 7px; width: fit-content; color: var(--text-muted); font-size: var(--text-xs); font-weight: 650; }
 .admin-camera-state i { width: 7px; height: 7px; border-radius: 50%; background: var(--danger-500); }
 .admin-camera-state.is-online { color: var(--brand-700); }

@@ -37,6 +37,16 @@ _BALANCED: dict[str, Any] = {
     "gesture_min_local_motion": 0.03,
     "gesture_max_gap_seconds": 0.9,
     "gesture_merge_window_seconds": 5.0,
+    # Second rule (app 0.9.17+): arms wide open in a V count after 0.35 s and
+    # may be bent (wrists 0.35 torsos above the shoulders and a torso apart),
+    # or stretched and 0.8 torsos apart. Measured on the test match, the club
+    # clips and an 87-minute match: 6/7 instead of 5/7 at 13 fps and 5/7
+    # instead of 4/7 at 11 fps, 11/11 real clips, no false one, no new
+    # highlight in the long match. A jump smash holds both arms up about 0.3 s.
+    "gesture_open_hold_seconds": 0.35,
+    "pose_open_bent_height_ratio": 0.35,
+    "pose_open_bent_spread_ratio": 1.0,
+    "pose_open_high_spread_ratio": 0.8,
 }
 
 DETECTOR_PRESETS: dict[str, dict[str, Any]] = {
@@ -51,6 +61,7 @@ DETECTOR_PRESETS: dict[str, dict[str, Any]] = {
         "pose_max_arm_asymmetry_ratio": 0.35,
         "pose_min_wrist_height_ratio": 0.65,
         "gesture_hold_seconds": 1.0,
+        "gesture_open_hold_seconds": 0.0,   # the plain rule only
     },
     # Never miss a gesture: shorter hold and lower confidence.
     "sensitive": {
@@ -83,6 +94,10 @@ OVERRIDE_RANGES: dict[str, tuple[float, float]] = {
     "pose_min_wrist_height_ratio": (0.0, 1.5),
     "gesture_min_positive_ratio": (0.0, 1.0),
     "gesture_merge_window_seconds": (0.0, 60.0),
+    "gesture_open_hold_seconds": (0.0, 5.0),
+    "pose_open_bent_height_ratio": (0.1, 1.5),
+    "pose_open_bent_spread_ratio": (0.5, 3.0),
+    "pose_open_high_spread_ratio": (0.3, 3.0),
 }
 INTEGER_SETTINGS = {"pose_image_size", "pose_near_image_size"}
 

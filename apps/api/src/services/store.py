@@ -22,6 +22,7 @@ from services.detector_presets import (
     validate_overrides,
 )
 from services.evolution_service import owner_instance_name
+from services.health_log import SILENCE_SECONDS, clean_health, describe_duration, explain_silence, health_log
 from services.media_storage import thumbnail_key
 from services.platform_settings import SHARED_WHATSAPP_INSTANCE, platform_settings
 
@@ -963,6 +964,37 @@ class LocalStore:
         self.cameras.remove(camera)
         self._persist_configuration()
 
+    def _note_agent_silence(
+        self, camera: dict[str, object], received_at: datetime, health: dict[str, object] | None,
+    ) -> None:
+        """Tell the club why its computer was silent (suspended, closed, no internet)."""
+        try:
+            previous = datetime.fromisoformat(str(camera.get("agent_last_seen_at")))
+        except ValueError:
+            return
+        gap = (received_at - previous).total_seconds()
+        if gap < SILENCE_SECONDS:
+            return
+        # A computer switched off overnight is not news; a match cut short is.
+        if gap > 3 * 3600 and not camera.get("recording_session_id"):
+            return
+        explanation = explain_silence(previous, received_at, health)
+        if explanation is None:
+            return
+        cause, detail = explanation
+        field_id = str(camera.get("field_id") or "")
+        health_log.record(str(camera["id"]), {
+            "event": "silence", "cause": cause, "seconds": round(gap),
+            "from": previous.isoformat(timespec="seconds"),
+        }, received_at, force=True)
+        self._activity(
+            f"camera-silence:{camera['id']}:{previous.isoformat()}", "camera",
+            "warning" if cause == "offline" else "error",
+            f"La computadora del club estuvo {describe_duration(gap)} sin conexión",
+            detail, received_at, field_id=field_id or None,
+            href=f"/fields/{field_id}" if field_id else None,
+        )
+
     def record_agent_heartbeat(
         self,
         device_id: str,
@@ -975,6 +1007,7 @@ class LocalStore:
         agent_version: str | None = None,
         recording_error: str | None = None,
         diagnostics: dict[str, object] | None = None,
+        health: dict[str, object] | None = None,
     ) -> None:
         camera = next((item for item in self.cameras if item["id"] == device_id or item["serial_number"] == device_id), None)
         if camera is None:
@@ -982,6 +1015,17 @@ class LocalStore:
         previous_status = camera.get("status")
         previous_detector_status = camera.get("detector_status")
         received_at = datetime.now(timezone.utc)
+        health = clean_health(health)
+        self._note_agent_silence(camera, received_at, health)
+        if health is not None:
+            camera["agent_health"] = health
+        health_log.record(str(camera["id"]), {
+            "version": agent_version, "status": camera_status,
+            "session": str(active_session_id) if active_session_id else None,
+            "detector_fps": detector_fps, "detector_status": detector_status,
+            "recording_error": recording_error or None,
+            "diagnostics": diagnostics, "health": health,
+        }, received_at)
         camera["status"] = {"online": "live", "degraded": "ready", "offline": "offline"}[camera_status]
         camera["last_seen"] = "ahora" if camera_status != "offline" else "sin señal"
         camera["agent_last_seen_at"] = received_at.isoformat()

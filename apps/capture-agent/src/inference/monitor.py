@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from collections import deque
+from dataclasses import replace
 from datetime import datetime, timezone
 import threading
 import time
@@ -25,6 +26,7 @@ class GestureMonitor:
         max_positive_gap_seconds: float = 0.9,
         merge_window_seconds: float = 5.0,
         minimum_positive_ratio: float = 0.0,
+        open_hold_seconds: float = 0.0,
     ) -> None:
         self.detector = detector
         self.on_gesture = on_gesture
@@ -46,6 +48,22 @@ class GestureMonitor:
             merge_window_seconds,
             minimum_positive_ratio,
         )
+        # Second rule: arms wide open in a V count after a shorter hold. It runs
+        # as its own engine over the same frames, seeing only the open-arms
+        # pose; whichever rule completes first makes the highlight.
+        self.merge_window_seconds = max(0.0, cooldown_seconds, merge_window_seconds)
+        self.open_hold_seconds = max(0.25, open_hold_seconds) if open_hold_seconds > 0 else 0.0
+        self._open_engine = GestureEngine(
+            self.open_hold_seconds,
+            cooldown_seconds,
+            release_seconds,
+            minimum_wrist_lift_ratio,
+            minimum_local_motion,
+            max_positive_gap_seconds,
+            merge_window_seconds,
+            minimum_positive_ratio,
+        ) if self.open_hold_seconds else None
+        self._last_gesture_at: float | None = None
         self._frame_times: deque[float] = deque(maxlen=60)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -59,6 +77,41 @@ class GestureMonitor:
             return
         self._last_status = value
         self.on_status(status, detail)
+
+    def observe(self, persons, at: float) -> float | None:
+        """Feed one analysed frame to the rules; the gesture confidence when one completes."""
+        confidences = [self._engine.update(persons, at)]
+        if self._open_engine is not None:
+            confidences.append(self._open_engine.update(
+                [replace(person, raised=person.open_arms) for person in persons], at,
+            ))
+        fired = [value for value in confidences if value is not None]
+        if not fired:
+            return None
+        # Both rules can complete on the same celebration: one highlight.
+        if self._last_gesture_at is not None and at - self._last_gesture_at < self.merge_window_seconds:
+            return None
+        self._last_gesture_at = at
+        return max(fired)
+
+    def take_near_misses(self) -> list[dict[str, object]]:
+        """Raised arms that did not become a highlight since the last call."""
+        taken: list[dict[str, object]] = []
+        near_misses = self._engine.near_misses
+        now, wall = time.monotonic(), time.time()
+        while near_misses:
+            try:
+                item = dict(near_misses.popleft())
+            except IndexError:
+                break
+            at = float(item.pop("at", now))  # type: ignore[arg-type]
+            if self._last_gesture_at is not None and abs(at - self._last_gesture_at) < 3.0:
+                continue  # the other rule did make a highlight of it
+            # The engine clock is the steady one; the report wants the time of day.
+            happened = wall - max(0.0, now - at)
+            item["at"] = datetime.fromtimestamp(happened, timezone.utc).isoformat(timespec="seconds")
+            taken.append(item)
+        return taken
 
     @property
     def running(self) -> bool:
@@ -75,6 +128,9 @@ class GestureMonitor:
         self._source = source
         self._last_status = None
         self._engine.reset()
+        if self._open_engine is not None:
+            self._open_engine.reset()
+        self._last_gesture_at = None
         self._frame_times.clear()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="courtvision-pose", daemon=True)
@@ -118,7 +174,11 @@ class GestureMonitor:
                             datetime.now(timezone.utc),
                         )
 
-                    confidence = self._engine.update(frame.persons, now)
+                    # Gestures are timed by when the frames were filmed, so a
+                    # burst of delayed frames still counts as the half second
+                    # it shows, not as the instant it arrived in.
+                    filmed_at = getattr(frame, "observed_at", None)
+                    confidence = self.observe(frame.persons, filmed_at if filmed_at is not None else now)
                     if confidence is not None:
                         self.on_gesture(confidence, datetime.now(timezone.utc))
                 if not self._stop.wait(2.0):

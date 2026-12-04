@@ -33,6 +33,27 @@ function log(message) {
   if (logPath) fs.appendFileSync(logPath, line, { encoding: 'utf8', mode: 0o600 });
 }
 
+// Suspend/resume moments, kept next to the agent's data so its health report
+// can say "the computer was suspended" instead of leaving a silent gap.
+function notePowerEvent(type) {
+  log(`Energía: ${type}`);
+  try {
+    const file = path.join(dataRoot(), 'media', 'power-events.json');
+    let events = [];
+    try {
+      events = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch {
+      events = [];
+    }
+    if (!Array.isArray(events)) events = [];
+    events.push({ type, at: new Date().toISOString() });
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(events.slice(-20)), 'utf8');
+  } catch (error) {
+    log(`No se pudo anotar el evento de energía: ${error.message}`);
+  }
+}
+
 function executableName(name) {
   return process.platform === 'win32' ? `${name}.exe` : name;
 }
@@ -266,7 +287,12 @@ function startRuntimeWatchdog() {
   void ensureLocalRuntime();
   watchdogTimer = setInterval(() => void ensureLocalRuntime(), 15_000);
   watchdogTimer.unref();
+  powerMonitor.on('suspend', () => notePowerEvent('suspend'));
+  powerMonitor.on('shutdown', () => notePowerEvent('shutdown'));
+  powerMonitor.on('on-battery', () => notePowerEvent('on-battery'));
+  powerMonitor.on('on-ac', () => notePowerEvent('on-ac'));
   powerMonitor.on('resume', () => {
+    notePowerEvent('resume');
     log('Equipo reanudado; verificando cámara y detector');
     setTimeout(() => void ensureLocalRuntime(), 2_000).unref();
   });
@@ -567,8 +593,13 @@ if (!app.requestSingleInstanceLock()) {
     logPath = path.join(logsDirectory, 'desktop.log');
     configureStartup();
     log(`vivoo ${app.getVersion()} iniciado`);
-    powerBlockerId = powerSaveBlocker.start('prevent-app-suspension');
+    // The screen is kept on too: on many Windows computers the system goes
+    // into standby as soon as the screen turns off, and the match stops being
+    // recorded. (The lid or the power button can still suspend it; that is
+    // noted and reported.)
+    powerBlockerId = powerSaveBlocker.start('prevent-display-sleep');
     log(`Protección contra suspensión activa (${powerBlockerId})`);
+    notePowerEvent('app-started');
     createTray();
     if (!fs.existsSync(configPath()) && !initializeAgent()) {
       dialog.showErrorBox('vivoo', 'No se pudo preparar el equipo local. El detalle quedó guardado en los registros de vivoo.');

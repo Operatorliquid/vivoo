@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Avatar, Banner, Button, EmptyState, Icon, Skeleton, ThemeToggle, useTheme } from '@courtvision/design-system';
 import { Brand, BrandMark } from '../../components/Brand';
 import { getAdminOverview, setAdminCameraDetectorPreset, setAdminCustomerVideoQuality, setAdminCustomerWhatsAppPaused } from '../../lib/api';
-import type { AdminCustomer, AdminOverview, DetectorPreset, OwnerSession } from '../../lib/api';
+import type { AdminCustomer, AdminOverview, AgentHealth, DetectorPreset, OwnerSession } from '../../lib/api';
 import { DETECTOR_PRESET_LABELS } from '../courts/DetectorSensitivity';
 import { CreateCustomerDialog } from './CreateCustomerDialog';
 import { AdminWhatsAppPage } from './AdminWhatsApp';
@@ -36,6 +36,32 @@ function relativeTime(value: string | null) {
   if (seconds < 3600) return `Hace ${Math.floor(seconds / 60)} min`;
   if (seconds < 86400) return `Hace ${Math.floor(seconds / 3600)} h`;
   return new Intl.DateTimeFormat('es-AR', { day: '2-digit', month: 'short' }).format(new Date(value));
+}
+
+/** One line about the club computer: what it is, how loaded, how well it hears the camera. */
+export function healthSummary(version: string | null | undefined, health: AgentHealth | null | undefined) {
+  const parts: string[] = [];
+  if (version) parts.push(`vivoo ${version}`);
+  if (!health) {
+    parts.push('la computadora todavía no informa su estado');
+    return parts.join(' · ');
+  }
+  if (health.cpu_model) parts.push(`${health.cpu_model.replace(/\((R|TM)\)/g, '').replace(/\s+/g, ' ').trim()}${health.cpu_cores ? ` (${health.cpu_cores} hilos)` : ''}`);
+  if (typeof health.cpu_percent === 'number') {
+    const peak = typeof health.cpu_peak_percent === 'number' ? `, pico ${Math.round(health.cpu_peak_percent)}%` : '';
+    parts.push(`procesador ${Math.round(health.cpu_percent)}%${peak}`);
+  }
+  if (typeof health.memory_percent === 'number') parts.push(`memoria ${Math.round(health.memory_percent)}%`);
+  if (health.camera_connect_failures) parts.push(`cámara sin responder ${health.camera_connect_failures} veces`);
+  else if (typeof health.camera_connect_ms === 'number') parts.push(`cámara a ${Math.round(health.camera_connect_ms)} ms`);
+  const feed = health.recording_feed;
+  if (feed) {
+    parts.push(feed.burst_share >= 0.45 || feed.longest_gap_ms >= 300
+      ? `señal a los saltos (cortes de ${feed.longest_gap_ms} ms)`
+      : 'señal pareja');
+  }
+  parts.push(health.stall_count ? `suspendida ${health.stall_count} ${health.stall_count === 1 ? 'vez' : 'veces'}` : 'sin suspensiones');
+  return parts.join(' · ');
 }
 
 function Status({ value }: { value: AdminCustomer['status'] }) {
@@ -187,6 +213,9 @@ function CustomerPage({ customer, token, onChanged, onDeleted }: { customer: Adm
                   </label>
                 ) : <span />}
                 <small className="admin-courts__seen">{relativeTime(court.camera?.last_seen_at ?? null)}</small>
+                {court.camera?.agent_version || court.camera?.health ? (
+                  <small className="admin-courts__health">{healthSummary(court.camera.agent_version, court.camera.health)}</small>
+                ) : null}
               </li>
             ))}
           </ul>

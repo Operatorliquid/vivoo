@@ -61,7 +61,25 @@ export type AdminCourt = {
     detector_fps?: number;
     detector_preset?: DetectorPreset;
     last_seen_at: string | null;
+    agent_version?: string | null;
+    health?: AgentHealth | null;
   };
+};
+/** What the club computer reports about itself with every heartbeat. */
+export type AgentHealth = {
+  cpu_model?: string;
+  cpu_cores?: number;
+  cpu_percent?: number | null;
+  cpu_peak_percent?: number | null;
+  memory_percent?: number | null;
+  camera_connect_ms?: number | null;
+  camera_connect_max_ms?: number | null;
+  camera_connect_failures?: number;
+  recording_feed?: { fps: number; burst_share: number; longest_gap_ms: number } | null;
+  detector_feed?: { camera_fps: number; burst_share: number; longest_gap_ms: number } | null;
+  stall_count?: number;
+  stalls?: { at: string; seconds: number }[];
+  near_miss_count?: number;
 };
 export type AdminCustomer = {
   id: string;
