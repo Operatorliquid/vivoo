@@ -18,7 +18,13 @@ export function courtState(field: OwnerField): CaptureState {
 export function courtStateLabel(field: OwnerField): string {
   const state = courtState(field);
   if (state === 'idle') return field.status === 'maintenance' ? 'Mantenimiento' : 'Inactiva';
-  if (state === 'offline') return field.camera ? 'Cámara sin señal' : 'Sin cámara';
+  if (state === 'offline') {
+    if (!field.camera) return 'Sin cámara';
+    // The club computer stopped reporting: the camera itself may be fine.
+    if (field.camera_offline_reason === 'computer') return 'La computadora del club no responde';
+    if (field.camera_offline_reason === 'starting') return 'Preparando la cámara';
+    return 'Cámara sin señal';
+  }
   if (state === 'live') return 'Capturando';
   if (field.recording?.status === 'starting') return 'Iniciando captura';
   if (field.recording?.status === 'stopping') return 'Finalizando partido';
@@ -32,7 +38,14 @@ export function courtStateReason(field: OwnerField): string | null {
   if (field.status === 'maintenance') return 'La cancha está marcada en mantenimiento.';
   if (field.status === 'inactive') return 'La cancha está inactiva y no acepta partidos.';
   if (!field.camera) return 'Todavía no hay una cámara asignada a esta cancha.';
-  if (field.camera_status === 'offline') return 'El equipo local no está enviando señal.';
+  if (field.camera_status === 'offline') {
+    if (field.camera_offline_reason === 'computer') {
+      return 'La computadora del club dejó de reportarse: puede estar apagada, reiniciándose o sin internet.';
+    }
+    if (field.camera_offline_reason === 'starting') return 'vivoo se acaba de abrir en la computadora del club y está conectando la cámara.';
+    if (field.camera_offline_reason === 'camera') return 'La computadora del club funciona, pero la cámara no responde.';
+    return 'El equipo local no está enviando señal.';
+  }
   if (field.recording?.status === 'starting') return 'El equipo local está iniciando la grabación.';
   if (field.recording?.status === 'stopping') return 'El equipo local está finalizando el archivo del partido.';
   return 'La cámara está conectada y esperando un partido.';

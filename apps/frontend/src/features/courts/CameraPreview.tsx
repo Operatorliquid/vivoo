@@ -29,7 +29,10 @@ const detectorLabels: Record<string, string> = {
 export function CloudCameraStatus({ camera }: { camera: OwnerCamera }) {
   const connected = camera.agent_linked && camera.status !== 'offline';
   const detectorRunning = connected && camera.detector_status === 'running';
-  const title = connected ? 'Cámara conectada' : 'Cámara sin conexión';
+  const title = connected ? 'Cámara conectada'
+    : camera.offline_reason === 'computer' ? 'La computadora del club no responde'
+      : camera.offline_reason === 'starting' ? 'Preparando la cámara'
+        : camera.offline_reason === 'camera' ? 'Cámara sin señal' : 'Cámara sin conexión';
   const signal = connected ? 'Online' : 'Offline';
   const detector = detectorRunning
     ? `Activo · ${camera.detector_fps.toFixed(1)} FPS`

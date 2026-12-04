@@ -45,6 +45,7 @@ MAX_SESSION_DURATION = timedelta(minutes=90)
 FULL_RECORDING_RETENTION = timedelta(days=7)
 PLAYER_ACCESS_TTL = timedelta(hours=max(1, int(os.getenv("PLAYER_ACCESS_TTL_HOURS", "168"))))
 AGENT_HEARTBEAT_TIMEOUT = timedelta(seconds=max(60, int(os.getenv("AGENT_HEARTBEAT_TIMEOUT_SECONDS", "95"))))
+AGENT_STARTING_SECONDS = 120
 FALLBACK_JOB = "fallback_recording"
 HIGHLIGHT_MAX_AFTER = timedelta(seconds=15)
 MISSING_RECORDING_AFTER = timedelta(minutes=20)
@@ -592,6 +593,7 @@ class LocalStore:
         return {
             **field,
             "camera_status": camera_view["status"] if camera_view else "offline",
+            "camera_offline_reason": camera_view.get("offline_reason") if camera_view else None,
             "last_seen": camera_view["last_seen"] if camera_view else "sin cámara",
             "camera": camera_view,
             "button": dict(self.buttons[field["id"]]) if field["id"] in self.buttons else None,
@@ -656,6 +658,13 @@ class LocalStore:
         except ValueError:
             return None
 
+    @staticmethod
+    def _agent_just_started(camera: dict[str, object]) -> bool:
+        """The club app was opened less than two minutes ago: the camera is still being connected."""
+        health = camera.get("agent_health")
+        uptime = health.get("agent_uptime_seconds") if isinstance(health, dict) else None
+        return isinstance(uptime, (int, float)) and not isinstance(uptime, bool) and 0 <= uptime < AGENT_STARTING_SECONDS
+
     @classmethod
     def _camera_view(cls, camera: dict[str, object]) -> dict[str, object]:
         view = dict(camera)
@@ -671,8 +680,17 @@ class LocalStore:
         view["detector_overrides"] = dict(camera.get("detector_overrides") or {})
         heartbeat_at = cls._camera_heartbeat_at(camera)
         heartbeat_age = datetime.now(timezone.utc) - heartbeat_at if heartbeat_at else None
-        if view.get("status") == "live" and heartbeat_age is not None and heartbeat_age > AGENT_HEARTBEAT_TIMEOUT:
+        # Why a camera shows as offline: the club computer stopped reporting
+        # (off, restarting, no internet), or it reports fine and says the camera
+        # itself does not answer. They need different words on screen.
+        silent = heartbeat_age is not None and heartbeat_age > AGENT_HEARTBEAT_TIMEOUT
+        if view.get("status") == "live" and silent:
             view["status"] = "offline"
+        view["offline_reason"] = (
+            None if view.get("status") != "offline" or heartbeat_age is None
+            else "computer" if silent
+            else "starting" if cls._agent_just_started(camera) else "camera"
+        )
         if heartbeat_age is not None:
             seconds = max(0, int(heartbeat_age.total_seconds()))
             if seconds < 10:

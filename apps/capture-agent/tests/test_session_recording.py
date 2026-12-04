@@ -184,6 +184,17 @@ def _segments(root: Path, session_id: str, count: int = 3) -> Path:
     return segments
 
 
+def _wait_for(read, seconds: float = 5.0):
+    """Value of ``read()`` once it is truthy (background work finishing)."""
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        value = read()
+        if value:
+            return value
+        time.sleep(0.02)
+    return read()
+
+
 def _assembling_runner(commands):
     def runner(command, **_kwargs):
         commands.append(command)
@@ -207,10 +218,12 @@ def test_match_is_uploaded_even_if_the_recorder_died_before_it_ended(tmp_path: P
     process.returncode = 1  # FFmpeg died mid-match and could not come back
     runtime.recorder.popen = lambda *_a, **_k: SimpleNamespace(poll=lambda: 1, returncode=1)
 
+    runtime.flush_media_outbox = lambda: False
     runtime.state.update(active_session_id=None)  # the match ends
     runtime.sync_recording()
 
-    pending = runtime.outbox.pending_media()
+    # These segments cannot go up in chunks, so the whole file is built in the background.
+    pending = _wait_for(lambda: runtime.outbox.pending_media())
     assert [item["upload_id"] for item in pending] == [f"recording:{session_id}"]
     assert Path(str(pending[0]["local_source_path"])).name == f"session-{session_id}.mp4"
 
@@ -228,7 +241,8 @@ def test_matches_left_on_disk_are_recovered_after_a_restart(tmp_path: Path) -> N
     runtime.state.update(active_session_id=active)
 
     assert runtime.recover_orphaned_recordings() == 1
-    assert [item["upload_id"] for item in runtime.outbox.pending_media()] == [f"recording:{lost}"]
+    pending = _wait_for(lambda: runtime.outbox.pending_media())
+    assert [item["upload_id"] for item in pending] == [f"recording:{lost}"]
     # The open match keeps its segments: the recorder continues it.
     assert (config.resolved_storage_dir / "recordings" / f"session-{active}" / "segments").is_dir()
     assert not (config.resolved_storage_dir / "recordings" / f"session-{lost}").exists()

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import shutil
 import subprocess
 import threading
 import time
@@ -25,7 +26,11 @@ from runtime.progressive import ProgressiveRecording
 from runtime.replays import LocalReplays
 
 
-AGENT_VERSION = "0.9.17"
+AGENT_VERSION = "0.9.18"
+# Folder mark: the server confirmed it has this whole match.
+UPLOADED_MARK = ".uploaded"
+# The keeper reports when the main cycle has been silent this many heartbeats.
+HEARTBEAT_KEEPER_FACTOR = 1.5
 
 # Below this rate a one-second gesture can fall between analysed frames.
 DETECTOR_MIN_FPS = 2.5
@@ -74,6 +79,11 @@ class LocalAgentRuntime:
         )
         self._near_misses: list[dict[str, object]] = []
         self._near_miss_count = 0
+        # Matches whose whole file is being built in the background.
+        self._finishing: set[str] = set()
+        self._finishing_lock = threading.Lock()
+        self._last_heartbeat_try = 0.0
+        self._last_heartbeat_status = ""
 
     def _camera_address(self) -> tuple[str, int] | None:
         camera = self.config.camera
@@ -281,7 +291,31 @@ class LocalAgentRuntime:
         except Exception:  # the report must never cost a heartbeat
             return None
 
+    def watch_heartbeat(self) -> None:
+        """Keep reporting even if the main cycle is busy.
+
+        The platform shows "sin señal" when it stops hearing from this
+        computer. A slow upload or a slow disk in the main cycle must never
+        look like a dead camera: if the cycle has not reported for a while,
+        this thread repeats the last known state.
+        """
+        while not self._stop.wait(5.0):
+            try:
+                self.keep_heartbeat()
+            except Exception:  # the keeper itself must never die
+                pass
+
+    def keep_heartbeat(self) -> bool:
+        """Report again if the main cycle has been silent for too long."""
+        limit = max(10, self.config.heartbeat_seconds) * HEARTBEAT_KEEPER_FACTOR
+        if not self._last_heartbeat_status or time.monotonic() - self._last_heartbeat_try < limit:
+            return False
+        self._heartbeat(self._last_heartbeat_status)
+        return True
+
     def _heartbeat(self, status: str) -> None:
+        self._last_heartbeat_try = time.monotonic()
+        self._last_heartbeat_status = status
         if self.api is None:
             self.state.update(last_error="Falta vincular el agente con la plataforma cloud")
             return
@@ -373,7 +407,123 @@ class LocalAgentRuntime:
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 self.state.update(recording=False, last_error=f"No se pudo iniciar la grabación: {error}")
 
+    # -- End of a match ---------------------------------------------------------
+    # The next match must be recording within seconds, so nothing slow happens
+    # here: FFmpeg is stopped, the last minute goes up as one more chunk and the
+    # server is told the match is complete (it joins the chunks). The recorded
+    # segments stay on disk until the server confirms it has the whole match.
+    # Only if the chunks could not be used is the whole file built, on a
+    # background thread and at low priority.
+
+    def _match_dir(self, session_id: str) -> Path:
+        return self.config.resolved_storage_dir / "recordings" / f"session-{session_id}"
+
+    def _match_segments(self, session_id: str) -> list[Path]:
+        segments_dir = self._match_dir(session_id) / "segments"
+        if not segments_dir.is_dir():
+            return []
+        return sorted(
+            (path for path in segments_dir.glob("segment-*.ts") if path.is_file() and path.stat().st_size > 0),
+            key=lambda path: path.name,
+        )
+
     def stop_recording(self) -> None:
+        if not hasattr(self.recorder, "detach"):
+            self._stop_recording_whole()
+            return
+        queued = False
+        with self._recording_lock:
+            recording_session_id = self.state.snapshot().get("recording_session_id")
+            rotation = int(getattr(self.recorder, "rotation_degrees", 0) or 0) if getattr(
+                self.recorder, "session_id", None,
+            ) else self.config.pose_rotation_degrees
+            try:
+                self.recorder.detach()
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                # What reached the disk is still sent below.
+                self.state.update(last_error=f"Deteniendo la grabación: {error}")
+            self.state.update(recording=False, recording_session_id=None)
+            # First the new match (every second of it counts), then the old one.
+            next_session_id = self.state.snapshot().get("active_session_id")
+            if next_session_id and next_session_id != recording_session_id and self.config.camera.host:
+                self.start_recording()
+            if recording_session_id:
+                queued = self._finish_match(str(recording_session_id), rotation) == "queued"
+        if queued:
+            threading.Thread(target=self.flush_media_outbox, name="recording-upload", daemon=True).start()
+
+    def _finish_match(self, session_id: str, rotation: int) -> str:
+        """Queue what completes ``session_id``: "queued", "building" or "" (nothing recorded).
+
+        Quick by design: it runs between two matches.
+        """
+        segments = self._match_segments(session_id)
+        progress = self.progressive.progress(session_id)
+        if segments and not progress["disabled"] and not progress["finalized"]:
+            self._queue_chunks(session_id, self.progressive.cut(
+                session_id, segments, final=True, rotation_degrees=rotation,
+            ))
+        if self.progressive.active(session_id):
+            self.outbox.enqueue_media(
+                upload_id=f"recording_finalize:{session_id}",
+                session_id=session_id,
+                media_type="recording_finalize",
+                content_type="application/json",
+                local_source_path=self.progress_marker(session_id),
+            )
+            self.progressive.mark_finalized(session_id)
+            self.state.update(queued_uploads=self.outbox.pending_media_count())
+            return "queued"
+        if not segments:
+            return ""
+        # The match cannot go up in chunks: build the whole file, away from here.
+        self._build_whole_match(session_id, rotation)
+        return "building"
+
+    def _build_whole_match(self, session_id: str, rotation: int) -> None:
+        with self._finishing_lock:
+            if session_id in self._finishing:
+                return
+            self._finishing.add(session_id)
+        threading.Thread(
+            target=self._whole_match_worker, args=(session_id, rotation), name="recording-finisher", daemon=True,
+        ).start()
+
+    def _whole_match_worker(self, session_id: str, rotation: int) -> None:
+        try:
+            segments = self._match_segments(session_id)
+            if not segments:
+                return
+            output_path = self.config.resolved_storage_dir / "recordings" / f"session-{session_id}.mp4"
+            # Its own assembler: the live recorder may already be on the next match.
+            assembler = LocalRecorder(
+                self.config.resolved_storage_dir, runner=getattr(self.recorder, "runner", subprocess.run),
+            )
+            assembler.rotation_degrees = rotation
+            assembler._assemble(segments, output_path, low_priority=True)
+            if output_path.exists():
+                shutil.rmtree(self._match_dir(session_id), ignore_errors=True)
+                self._queue_recording_upload(output_path, session_id)
+                self.flush_media_outbox()
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            self.state.update(last_error=f"Armando el partido {session_id[:8]}: {error}")
+        finally:
+            with self._finishing_lock:
+                self._finishing.discard(session_id)
+
+    def _match_reached_the_server(self, session_id: str) -> None:
+        """The server has the whole match: the recorded segments can go."""
+        match_dir = self._match_dir(session_id)
+        if not match_dir.is_dir():
+            return
+        try:
+            (match_dir / UPLOADED_MARK).write_text("ok", encoding="utf-8")
+        except OSError:
+            pass
+        shutil.rmtree(match_dir, ignore_errors=True)
+
+    def _stop_recording_whole(self) -> None:
+        """Recorders that cannot let go of a match: join it first (slow)."""
         upload_queued = False
         with self._recording_lock:
             recording_session_id = self.state.snapshot().get("recording_session_id")
@@ -469,8 +619,6 @@ class LocalAgentRuntime:
         finally:
             self.recorder.rotation_degrees = previous_rotation
         if output_path.exists():
-            import shutil
-
             shutil.rmtree(session_root, ignore_errors=True)
         return output_path
 
@@ -484,24 +632,30 @@ class LocalAgentRuntime:
             active = str(self.state.snapshot().get("active_session_id") or "")
             in_use = {str(getattr(self.recorder, "session_id", "") or ""), active}
             queued = {str(item.get("upload_id")) for item in self.outbox.pending_media()}
+            with self._finishing_lock:
+                in_use |= set(self._finishing)
             for session_root in sorted(recordings.glob("session-*")):
                 if not session_root.is_dir():
                     continue
                 session_id = session_root.name.removeprefix("session-")
                 if session_id in in_use:
                     continue
+                if (session_root / UPLOADED_MARK).exists():
+                    shutil.rmtree(session_root, ignore_errors=True)  # the server already has it
+                    continue
+                if f"recording:{session_id}" in queued or f"recording_finalize:{session_id}" in queued:
+                    continue  # on its way up; its segments stay until the server confirms
                 try:
                     UUID(session_id)
-                    output = self._assemble_orphan(session_id)
+                    if not hasattr(self.recorder, "detach"):
+                        output = self._assemble_orphan(session_id)
+                        if self._queue_finished_recording(output, session_id):
+                            recovered += 1
+                    elif self._finish_match(session_id, self.config.pose_rotation_degrees):
+                        recovered += 1
                 except (ValueError, OSError, subprocess.SubprocessError) as error:
                     self.state.update(last_error=f"Recuperando partido {session_id[:8]}: {error}")
                     continue
-                if (
-                    f"recording:{session_id}" not in queued
-                    and f"recording_finalize:{session_id}" not in queued
-                    and self._queue_finished_recording(output, session_id)
-                ):
-                    recovered += 1
         if recovered:
             self.state.update(recovered_recordings=recovered)
             threading.Thread(target=self.flush_media_outbox, name="recovered-upload", daemon=True).start()
@@ -603,20 +757,28 @@ class LocalAgentRuntime:
             )
         except AgentApiError as error:
             local = Path(str(item["local_source_path"]))
-            if (
+            giving_up = (
                 str(error).startswith("409")
                 and int(item.get("attempts") or 0) + 1 >= self.FINALIZE_ATTEMPTS_BEFORE_WHOLE_UPLOAD
-                and local.suffix == ".mp4" and local.is_file()
-            ):
+            )
+            if giving_up and local.suffix == ".mp4" and local.is_file():
                 # The server is missing chunks it will never get: upload the
                 # whole match instead, as before.
                 self._queue_recording_upload(local, session_id)
                 self.outbox.mark_media_sent(str(item["upload_id"]))
                 self.progressive.remove(session_id)
                 return
+            if giving_up and self._match_segments(session_id):
+                # Same, from the segments still on disk: the whole file is
+                # built in the background and uploaded.
+                self.outbox.mark_media_sent(str(item["upload_id"]))
+                self.progressive.remove(session_id)
+                self._build_whole_match(session_id, progress["rotation_degrees"])
+                return
             raise
         self.outbox.mark_media_sent(str(item["upload_id"]))
         self.progressive.remove(session_id)
+        self._match_reached_the_server(session_id)
 
     def _queue_recording_upload(self, recording_path: Path, session_id: object) -> None:
         if not session_id:
@@ -1005,6 +1167,7 @@ class LocalAgentRuntime:
         self.health.start()
         threading.Thread(target=self.watch_recording, name="recording-watchdog", daemon=True).start()
         threading.Thread(target=self.watch_progressive_upload, name="progressive-upload", daemon=True).start()
+        threading.Thread(target=self.watch_heartbeat, name="heartbeat-keeper", daemon=True).start()
         try:
             self.recover_orphaned_recordings()
         except Exception as error:

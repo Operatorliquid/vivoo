@@ -95,3 +95,31 @@ def test_heartbeat_without_health_still_works() -> None:
         'camera_status': 'online', 'agent_version': '0.9.16',
     }, headers=AGENT)
     assert response.status_code == 204
+
+
+def test_a_silent_computer_is_not_shown_as_a_camera_without_signal() -> None:
+    camera = next(item for item in store.cameras if item['serial_number'] == 'CV-PTZ-002')
+    field = next(item for item in store.fields if item['id'] == camera['field_id'])
+    beat = {'device_id': 'CV-PTZ-002', 'observed_at': datetime.now(timezone.utc).isoformat(), 'agent_version': '0.9.18'}
+
+    assert client.post('/agent/heartbeat', json={**beat, 'camera_status': 'online'}, headers=AGENT).status_code == 204
+    view = store._field_view(field)
+    assert view['camera_status'] == 'live' and view['camera_offline_reason'] is None
+
+    # The computer reports fine, and says the camera does not answer.
+    assert client.post('/agent/heartbeat', json={**beat, 'camera_status': 'offline'}, headers=AGENT).status_code == 204
+    view = store._field_view(field)
+    assert view['camera_status'] == 'offline' and view['camera_offline_reason'] == 'camera'
+
+    # The club app was opened a moment ago and is still connecting the camera.
+    assert client.post('/agent/heartbeat', json={**beat, 'camera_status': 'offline', 'health': {'agent_uptime_seconds': 20}}, headers=AGENT).status_code == 204
+    assert store._field_view(field)['camera_offline_reason'] == 'starting'
+    assert client.post('/agent/heartbeat', json={**beat, 'camera_status': 'offline', 'health': {'agent_uptime_seconds': 900}}, headers=AGENT).status_code == 204
+    assert store._field_view(field)['camera_offline_reason'] == 'camera'
+
+    # The computer itself went quiet while the camera was fine.
+    assert client.post('/agent/heartbeat', json={**beat, 'camera_status': 'online'}, headers=AGENT).status_code == 204
+    camera['agent_last_seen_at'] = (datetime.now(timezone.utc) - timedelta(minutes=4)).isoformat()
+    view = store._field_view(field)
+    assert view['camera_status'] == 'offline' and view['camera_offline_reason'] == 'computer'
+    camera['agent_last_seen_at'] = datetime.now(timezone.utc).isoformat()

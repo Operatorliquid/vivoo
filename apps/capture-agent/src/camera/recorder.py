@@ -146,12 +146,14 @@ class LocalRecorder:
     def _concat_entry(path: Path) -> str:
         return "file '" + str(path.resolve()).replace("'", "'\\''") + "'\n"
 
-    def _assemble(self, segments: list[Path], output_path: Path) -> Path:
+    def _assemble(self, segments: list[Path], output_path: Path, low_priority: bool = False) -> Path:
         if not segments:
             raise ValueError("No hay segmentos para finalizar")
         output_path.parent.mkdir(parents=True, exist_ok=True)
         concat_path = output_path.with_suffix(".concat.txt")
         concat_path.write_text("".join(self._concat_entry(path) for path in segments), encoding="utf-8")
+        # In the background it gives way to the recording and the detector.
+        priority = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0) if low_priority else 0
         try:
             self.runner(
                 [
@@ -165,6 +167,7 @@ class LocalRecorder:
                 check=True,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
+                **({"creationflags": priority} if priority else {}),
             )
         finally:
             concat_path.unlink(missing_ok=True)
@@ -218,6 +221,21 @@ class LocalRecorder:
         if not output_path.is_file() or output_path.stat().st_size == 0:
             raise RuntimeError("FFmpeg no generó el clip del momento")
         return output_path
+
+    def detach(self) -> Path | None:
+        """Stop FFmpeg and let go of the match, leaving its segments on disk.
+
+        Nothing is joined here: joining a whole match takes minutes, and the
+        next match must start recording now. Returns the match folder.
+        """
+        self._terminate_process()
+        match_dir = self.session_dir.parent if self.session_dir else None
+        self.session_id = None
+        self.session_dir = None
+        self.preserve_full_recording = False
+        self.rotation_degrees = 0
+        self.started_at = 0.0
+        return match_dir
 
     def stop(self, before_cleanup: Callable[[list[Path]], None] | None = None) -> Path | None:
         if self.process is None:

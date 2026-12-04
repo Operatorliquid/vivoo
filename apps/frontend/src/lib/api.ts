@@ -217,6 +217,8 @@ export type OwnerField = {
   sport_code: string;
   status: 'active' | 'inactive' | 'maintenance';
   camera_status: 'live' | 'ready' | 'offline';
+  /** Why it is offline: the club computer stopped reporting, or the camera itself does not answer. */
+  camera_offline_reason?: 'computer' | 'camera' | 'starting' | null;
   recording_enabled: boolean;
   detection_mode: 'arms_up' | 'manual';
   qr_url: string;
@@ -226,7 +228,7 @@ export type OwnerField = {
   active_session_id: string | null;
   recording: OwnerRecordingState;
 };
-export type OwnerCamera = { id: string; field_id: string; name: string; serial_number: string; host: string; rtsp_port: number; username: string; password_configured: boolean; agent_linked: boolean; agent_last_seen_at?: string | null; stream_path: string; stream_url: string; status: 'live' | 'ready' | 'offline'; last_seen: string; detector_status: string; detector_fps: number; detector_last_frame_at: string | null; detector_preset?: DetectorPreset; agent_version?: string | null; recording_error?: string | null };
+export type OwnerCamera = { id: string; field_id: string; name: string; serial_number: string; host: string; rtsp_port: number; username: string; password_configured: boolean; agent_linked: boolean; agent_last_seen_at?: string | null; stream_path: string; stream_url: string; status: 'live' | 'ready' | 'offline'; offline_reason?: 'computer' | 'camera' | 'starting' | null; last_seen: string; detector_status: string; detector_fps: number; detector_last_frame_at: string | null; detector_preset?: DetectorPreset; agent_version?: string | null; recording_error?: string | null };
 export type DetectorPreset = 'balanced' | 'strict' | 'sensitive';
 export type OwnerProfile = OwnerUser & { phone: string; timezone: string };
 export type WhatsAppConnection = {

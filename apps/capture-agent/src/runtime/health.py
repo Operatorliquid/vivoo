@@ -210,7 +210,10 @@ class HealthMonitor:
         wall_clock: Callable[[], float] = time.time,
     ) -> None:
         self.storage_dir = storage_dir
-        self.power_events_path = storage_dir / "power-events.json"
+        # The desktop app says where it notes suspend/resume; the storage
+        # folder is only the fallback (older desktop builds wrote it there).
+        named = os.environ.get("COURTVISION_POWER_EVENTS", "").strip()
+        self.power_events_path = Path(named) if named else storage_dir / "power-events.json"
         self.camera_address = camera_address
         self.latest_segment = latest_segment
         self.clock = clock

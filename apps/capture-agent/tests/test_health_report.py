@@ -124,3 +124,12 @@ def test_power_events_come_from_the_desktop_app_file(tmp_path: Path) -> None:
     assert monitor(tmp_path, Clock(), Clock()).snapshot()["power_events"][-1]["type"] == "resume"
     path.write_text("not json", encoding="utf-8")
     assert read_power_events(path) == []
+
+
+def test_power_events_are_read_from_where_the_desktop_app_says(tmp_path: Path, monkeypatch) -> None:
+    elsewhere = tmp_path / "CourtVision" / "power-events.json"
+    elsewhere.parent.mkdir()
+    elsewhere.write_text(json.dumps([{"type": "suspend", "at": "2026-12-04T14:03:00.000Z"}]), encoding="utf-8")
+    monkeypatch.setenv("COURTVISION_POWER_EVENTS", str(elsewhere))
+    report = monitor(tmp_path / "media", Clock(), Clock()).snapshot()
+    assert [item["type"] for item in report["power_events"]] == ["suspend"]

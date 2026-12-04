@@ -38,7 +38,7 @@ function log(message) {
 function notePowerEvent(type) {
   log(`Energía: ${type}`);
   try {
-    const file = path.join(dataRoot(), 'media', 'power-events.json');
+    const file = powerEventsPath();
     let events = [];
     try {
       events = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -66,6 +66,12 @@ function dataRoot() {
   return path.join(app.getPath('appData'), 'CourtVision');
 }
 
+// Told to the agent through its environment: its own storage folder may be
+// somewhere else, and then it never found the file.
+function powerEventsPath() {
+  return path.join(dataRoot(), 'power-events.json');
+}
+
 function developmentAgent() {
   const root = path.resolve(__dirname, '../../capture-agent');
   if (process.platform === 'win32') {
@@ -89,7 +95,7 @@ function spawnManaged(name, command, args, env = {}) {
   if (quitting) return;
   log(`Iniciando ${name}`);
   const child = spawn(command, args, {
-    env: { ...process.env, ...env },
+    env: { ...process.env, COURTVISION_POWER_EVENTS: powerEventsPath(), ...env },
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
   });

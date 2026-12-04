@@ -151,8 +151,10 @@ def test_match_goes_up_in_chunks_while_played_and_finishes_with_the_last_one(tmp
     assert runtime.api.finalized == [(UUID(session_id), 3, 90)]
     assert ("recording", None) not in runtime.api.uploads
     assert runtime.outbox.pending_media_count() == 0
-    # The match stays on the PC for the TV replay; chunks are gone.
-    assert (config.resolved_storage_dir / "recordings" / f"session-{session_id}.mp4").is_file()
+    # The PC never joined the match: the server does, from the chunks. Once the
+    # server confirmed it, nothing of the match is left on the disk.
+    assert not (config.resolved_storage_dir / "recordings" / f"session-{session_id}.mp4").exists()
+    assert not (config.resolved_storage_dir / "recordings" / f"session-{session_id}").exists()
     assert not runtime.progressive.session_dir(session_id).exists()
 
 
