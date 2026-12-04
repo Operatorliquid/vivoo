@@ -45,7 +45,10 @@ WATERMARK_FILTER = (
 # x264 "veryfast" keeps 4K highlights at roughly 2x real time on the 2-vCPU
 # server; CRF 20 is visually transparent against what the cameras deliver, so
 # re-encoding with the mark does not add a visible generation loss.
+# Every frame keeps its own time (fine time base, no fixed-rate grid): on a
+# coarse grid the encoder drops the frames that land on the same slot.
 ENCODE_ARGS = [
+    "-fps_mode:v", "vfr", "-enc_time_base:v", "1/90000",
     "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
     "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
 ]

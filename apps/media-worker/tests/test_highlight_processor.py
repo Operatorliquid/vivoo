@@ -257,9 +257,9 @@ def test_highlight_from_a_bursty_clip_keeps_every_frame(tmp_path: Path) -> None:
     source = _bursty_video(tmp_path / "bursty.ts")
     output = assemble_highlight(_Clip(source, tmp_path / "out.mp4", 0, 6, WATERMARK))
     times = _frame_times(output)
-    assert len(times) >= 148  # before the fix about 40% of the frames were dropped
+    assert len(times) == 150  # before the fix about 40% of the frames were dropped
     steps = [later - earlier for earlier, later in zip(times, times[1:])]
-    assert max(steps) <= 0.05
+    assert 0.034 <= min(steps) and max(steps) <= 0.046
     assert not list(tmp_path.glob("*.even.mp4"))
 
 
