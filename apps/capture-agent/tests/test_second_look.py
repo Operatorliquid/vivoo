@@ -5,16 +5,18 @@ import os
 import time
 from pathlib import Path
 
-import numpy as np
+import pytest
 
-from inference.monitor import GestureMonitor
-from inference.second_look import (
+np = pytest.importorskip("numpy")  # the second look works on decoded pictures
+
+from inference.monitor import GestureMonitor  # noqa: E402
+from inference.second_look import (  # noqa: E402
     AFTER_SECONDS, BEFORE_SECONDS, Doubt, SecondLook, build_command, crop_square, segments_for,
 )
-from inference.yolo_pose import PoseFrameBuilder, PosePerson, RawPerson
+from inference.yolo_pose import PoseFrameBuilder, PosePerson, RawPerson  # noqa: E402
 
-from test_bursty_feed import pose
-from test_gesture_engine import person
+from test_bursty_feed import pose  # noqa: E402
+from test_gesture_engine import person  # noqa: E402
 
 
 def test_the_examined_square_follows_the_player_and_stays_inside_the_picture() -> None:

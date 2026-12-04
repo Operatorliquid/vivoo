@@ -100,6 +100,7 @@ def test_reader_stamps_and_queues_every_wanted_frame_of_a_burst() -> None:
 
 
 def test_live_sources_pick_frames_by_count_and_files_by_time(monkeypatch) -> None:
+    pytest.importorskip("numpy")
     commands: list[list[str]] = []
 
     class Process:
@@ -162,6 +163,7 @@ def test_raised_arms_that_fall_short_are_noted_with_the_reason() -> None:
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="FFmpeg no está instalado")
 def test_a_file_played_as_a_camera_delivers_timed_frames(tmp_path: Path) -> None:
+    pytest.importorskip("numpy")
     video = tmp_path / "clip.mp4"
     subprocess.run(
         ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=64x36:d=2:r=25",
