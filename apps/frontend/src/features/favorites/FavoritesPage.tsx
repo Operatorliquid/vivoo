@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
-import { Button, EmptyState, Icon, Skeleton } from '@courtvision/design-system';
+import { Button, EmptyState, Icon, Skeleton, TextField } from '@courtvision/design-system';
 import type { OwnerConsole } from '../../app/useOwnerConsole';
 import { CopyValue } from '../../components/CopyValue';
 import { publicMediaUrl } from '../../lib/api';
 import { VideoThumb } from '../replay/VideoThumb';
+import { filterHighlights } from './filterHighlights';
 
 const dateTime = new Intl.DateTimeFormat('es-AR', { day: '2-digit', month: 'short', year: 'numeric' });
-const momentTime = new Intl.DateTimeFormat('es-AR', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+const momentTime = new Intl.DateTimeFormat('es-AR', { weekday: 'short', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
 
 const sameIds = (left: Set<string>, right: Set<string>) => (
   left.size === right.size && [...left].every((id) => right.has(id))
@@ -43,6 +44,11 @@ export function FavoritesPage({ console: data }: { console: OwnerConsole }) {
     () => data.highlights.filter((item) => item.status === 'available' && Boolean(item.media_path)),
     [data.highlights],
   );
+  const [day, setDay] = useState('');
+  const [player, setPlayer] = useState('');
+  const shown = useMemo(() => filterHighlights(available, day, player), [available, day, player]);
+  const filtering = Boolean(day || player.trim());
+  const clearFilters = () => { setDay(''); setPlayer(''); };
   const expiryById = useMemo(
     () => new Map(favorites?.items.map((item) => [item.id, item.expires_at]) ?? []),
     [favorites],
@@ -91,8 +97,29 @@ export function FavoritesPage({ console: data }: { console: OwnerConsole }) {
         </header>
 
         {available.length > 0 ? (
+          <div className="library__filters favorites-editor__filters" aria-label="Filtros de highlights">
+            <TextField label="Fecha" type="date" value={day} onChange={(event) => setDay(event.target.value)} />
+            <TextField
+              label="Jugador"
+              value={player}
+              onChange={(event) => setPlayer(event.target.value)}
+              placeholder="Nombre del jugador"
+              suffix={<Icon name="search" size={15} />}
+            />
+            <div className="library__filter-result">
+              <span className="t-meta">{shown.length} de {available.length}</span>
+              {filtering ? <Button variant="ghost" size="sm" onClick={clearFilters}>Limpiar filtros</Button> : null}
+            </div>
+          </div>
+        ) : null}
+
+        {available.length > 0 && shown.length === 0 ? (
+          <EmptyState icon="search" title="Ningún highlight coincide">
+            Probá con otra fecha u otro nombre. Los que ya elegiste siguen elegidos.
+          </EmptyState>
+        ) : available.length > 0 ? (
           <ul className="favorites-grid">
-            {available.map((highlight) => {
+            {shown.map((highlight) => {
               const selected = draft.has(highlight.id);
               const expiresAt = expiryById.get(highlight.id);
               return (
@@ -111,7 +138,8 @@ export function FavoritesPage({ console: data }: { console: OwnerConsole }) {
                     </span>
                     <span className="favorite-option__body">
                       <b>{highlight.field_name}</b>
-                      <small>{highlight.players.length > 0 ? highlight.players.join(', ') : momentTime.format(new Date(highlight.occurred_at))}</small>
+                      <small className="favorite-option__when">{momentTime.format(new Date(highlight.occurred_at))}</small>
+                      {highlight.players.length > 0 ? <small>{highlight.players.join(', ')}</small> : null}
                       {expiresAt && selected ? <em>Publicado hasta {dateTime.format(new Date(expiresAt))}</em> : null}
                     </span>
                   </button>

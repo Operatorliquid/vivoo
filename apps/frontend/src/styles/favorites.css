@@ -91,6 +91,8 @@
 .favorite-option__body small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .favorite-option__body b { color: var(--text-primary); font-size: var(--text-sm); }
 .favorite-option__body small { color: var(--text-muted); font-size: var(--text-xs); }
+.favorite-option__body .favorite-option__when { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.favorites-editor__filters { margin-top: var(--space-4); grid-template-columns: minmax(130px, 170px) minmax(0, 1fr) auto; }
 .favorite-option__body em { margin-top: var(--space-2); color: var(--brand-700); font-size: var(--text-xs); font-style: normal; font-weight: 700; }
 .favorites-loading { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); margin-top: var(--space-5); }
 
@@ -144,6 +146,7 @@
 @media (max-width: 680px) {
   .favorites-editor { padding: var(--space-4); }
   .favorites-editor__head { align-items: stretch; flex-direction: column; gap: var(--space-4); }
+  .favorites-editor__filters { grid-template-columns: minmax(0, 1fr); }
   .favorites-editor__actions { justify-content: space-between; }
   .favorites-grid,
   .favorites-loading,
