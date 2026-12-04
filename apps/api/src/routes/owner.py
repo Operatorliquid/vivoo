@@ -330,6 +330,8 @@ def highlights(current_owner: dict[str, str] = Depends(get_current_owner)):
             path = f"/owner/highlights/{highlight_id}/media?ticket={ticket}"
             item["media_path"] = path
             item["download_path"] = f"{path}&download=1"
+            item["thumbnail_path"] = f"{path}&thumb=1"
+        item.setdefault("thumbnail_path", None)
     return {"items": items}
 
 
@@ -369,12 +371,14 @@ def delete_highlight(highlight_id: UUID, current_owner: dict[str, str] = Depends
 
 
 @router.get("/highlights/{highlight_id}/media")
-def highlight_media(highlight_id: UUID, ticket: str, download: bool = False):
+def highlight_media(highlight_id: UUID, ticket: str, download: bool = False, thumb: bool = False):
     try:
         ticket_owner = verify_owner_media_ticket(ticket, str(highlight_id))
     except ValueError:
         raise HTTPException(status_code=401, detail="El acceso al video venció") from None
     storage_key = store.resolve_owner_highlight_media(ticket_owner["owner_id"], highlight_id)
+    if thumb:
+        return media_storage.thumbnail_response(storage_key)
     return media_storage.playback_response(
         storage_key,
         f"courtvision-{str(highlight_id)[:8]}.mp4",
@@ -397,9 +401,11 @@ def recordings(current_owner: dict[str, str] = Depends(get_current_owner)):
             path = f"/owner/recordings/{recording_id}/media?ticket={ticket}"
             item["media_path"] = path
             item["download_path"] = f"{path}&download=1"
+            item["thumbnail_path"] = f"{path}&thumb=1"
             if item.get("fallback_available"):
                 item["fallback_media_path"] = f"{path}&variant=1080p"
         item.setdefault("fallback_media_path", None)
+        item.setdefault("thumbnail_path", None)
         item.pop("fallback_available", None)
     return {"items": items}
 
@@ -428,12 +434,16 @@ def delete_recording(recording_id: UUID, current_owner: dict[str, str] = Depends
 
 
 @router.get("/recordings/{recording_id}/media")
-def recording_media(recording_id: UUID, ticket: str, download: bool = False, variant: str = ""):
+def recording_media(
+    recording_id: UUID, ticket: str, download: bool = False, variant: str = "", thumb: bool = False,
+):
     try:
         ticket_owner = verify_owner_media_ticket(ticket, str(recording_id))
     except ValueError:
         raise HTTPException(status_code=401, detail="El acceso al video venció") from None
     storage_key = store.resolve_owner_recording_media(ticket_owner["owner_id"], recording_id, variant)
+    if thumb:
+        return media_storage.thumbnail_response(storage_key)
     return media_storage.playback_response(
         storage_key,
         f"vivoo-partido-{str(recording_id)[:8]}.mp4",

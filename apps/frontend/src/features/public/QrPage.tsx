@@ -7,6 +7,11 @@ import { normalizeWhatsAppPhone } from '../../lib/phone';
 import { goToView, pushPath } from '../../app/routes';
 
 type Step = 'welcome' | 'form' | 'ready';
+type Mate = { name: string; phone: string };
+
+/** Besides the player who scans, a match has room for three more. */
+const MAX_MATES = 3;
+const VALID_PHONE = /^\+[1-9][0-9]{7,14}$/;
 
 /**
  * Acceso del jugador desde el QR de la cancha.
@@ -35,6 +40,8 @@ export function QrPage() {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [recordingStatus, setRecordingStatus] = useState<'idle' | 'starting' | 'recording' | 'stopping'>('idle');
   const [messagingConsent, setMessagingConsent] = useState(true);
+  const [mates, setMates] = useState<Mate[]>([]);
+  const [matesConsent, setMatesConsent] = useState(false);
   const [apiError, setApiError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [session, setSession] = useState<SessionResponse | null>(null);
@@ -74,7 +81,16 @@ export function QrPage() {
   const available = Boolean(fieldToken) && !apiError && fieldStatus === 'active' && cameraStatus !== 'offline';
   const phoneDigits = phone.replace(/\D/g, '');
   const normalizedPhone = normalizeWhatsAppPhone(phone);
-  const formValid = name.trim().length > 1 && /^\+[1-9][0-9]{7,14}$/.test(normalizedPhone);
+  // Rows left empty are ignored; a row with anything in it needs a valid number.
+  const filledMates = mates
+    .map((mate) => ({ display_name: mate.name.trim(), phone_e164: normalizeWhatsAppPhone(mate.phone) }))
+    .filter((mate, index) => mates[index].phone.trim() || mate.display_name);
+  const matesValid = filledMates.every((mate) => VALID_PHONE.test(mate.phone_e164));
+  const formValid = name.trim().length > 1 && VALID_PHONE.test(normalizedPhone)
+    && matesValid && (filledMates.length === 0 || matesConsent);
+  const updateMate = (index: number, patch: Partial<Mate>) => {
+    setMates((current) => current.map((mate, position) => (position === index ? { ...mate, ...patch } : mate)));
+  };
   const recordingCopy = {
     idle: { title: `${fieldName || 'La cancha'} está lista`, detail: 'La grabación comienza cuando completes el registro.', pill: 'En espera', state: 'ready' as const },
     starting: { title: `${fieldName || 'La cancha'} está iniciando`, detail: 'El equipo local está preparando la grabación.', pill: 'Iniciando', state: 'ready' as const },
@@ -94,6 +110,7 @@ export function QrPage() {
         phone_e164: normalizedPhone,
         recording_consent: true,
         messaging_consent: messagingConsent,
+        ...(filledMates.length > 0 ? { teammates: filledMates, teammates_consent: matesConsent } : {}),
       }, requestId);
       window.sessionStorage.removeItem(requestStorageKey);
       setSession(result);
@@ -178,6 +195,46 @@ export function QrPage() {
                   <input type="checkbox" checked={messagingConsent} onChange={(event) => setMessagingConsent(event.target.checked)} />
                   <span>Entiendo que el video es privado y acepto recibir mis momentos por WhatsApp.</span>
                 </label>
+
+                {mates.map((mate, index) => (
+                  <fieldset key={index} className="public__mate">
+                    <legend>
+                      <span>Compañero {index + 2}</span>
+                      <button
+                        type="button"
+                        aria-label={`Quitar compañero ${index + 2}`}
+                        onClick={() => setMates((current) => current.filter((_, position) => position !== index))}
+                      >
+                        Quitar
+                      </button>
+                    </legend>
+                    <TextField
+                      label="WhatsApp"
+                      inputMode="tel"
+                      value={mate.phone}
+                      onChange={(event) => updateMate(index, { phone: event.target.value })}
+                      placeholder="11 5555 5555"
+                      hint={mate.phone.replace(/\D/g, '').length >= 8 ? `Se enviará a ${normalizeWhatsAppPhone(mate.phone)}` : undefined}
+                    />
+                    <TextField
+                      label="Nombre (opcional)"
+                      value={mate.name}
+                      onChange={(event) => updateMate(index, { name: event.target.value })}
+                      placeholder="Juan"
+                    />
+                  </fieldset>
+                ))}
+                {mates.length < MAX_MATES ? (
+                  <button type="button" className="public__add-mate" onClick={() => setMates((current) => [...current, { name: '', phone: '' }])}>
+                    <Icon name="plus" size={15} /> Sumar un compañero {mates.length > 0 ? `(${mates.length + 1} de 4)` : '(hasta 4 jugadores)'}
+                  </button>
+                ) : null}
+                {filledMates.length > 0 ? (
+                  <label className="public__check">
+                    <input type="checkbox" checked={matesConsent} onChange={(event) => setMatesConsent(event.target.checked)} />
+                    <span>Mis compañeros saben que se graba el partido y aceptan recibir sus videos por WhatsApp.</span>
+                  </label>
+                ) : null}
               </div>
 
               {apiError ? <p className="public__error" role="alert">{apiError}</p> : null}
@@ -203,7 +260,11 @@ export function QrPage() {
               <div className="public__code">
                 <span className="t-label">Tu código de jugador</span>
                 <strong>CV-{session ? session.session_id.slice(0, 4).toUpperCase() : '----'}</strong>
-                <small>Te escribimos al WhatsApp que registraste.</small>
+                <small>
+                  {filledMates.length > 0
+                    ? `Les escribimos a los ${filledMates.length + 1} WhatsApp que registraste.`
+                    : 'Te escribimos al WhatsApp que registraste.'}
+                </small>
               </div>
               <Button
                 variant="primary"
@@ -221,8 +282,10 @@ export function QrPage() {
                 setSession(null);
                 setName('');
                 setPhone('');
+                setMates([]);
+                setMatesConsent(false);
               }}>
-                Registrar otro jugador
+                Empezar un partido nuevo
               </button>
             </>
           ) : null}

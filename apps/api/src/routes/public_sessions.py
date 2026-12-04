@@ -40,8 +40,10 @@ def get_full_recording(access_token: str, variant: str = ""):
 
 
 @router.get("/access/{access_token}/highlights/{highlight_id}")
-def get_highlight(access_token: str, highlight_id: str):
+def get_highlight(access_token: str, highlight_id: str, thumb: bool = False):
     _, storage_key = store.resolve_player_media(access_token, UUID(highlight_id))
+    if thumb:
+        return media_storage.thumbnail_response(storage_key)
     return media_storage.playback_response(storage_key, "courtvision-highlight.mp4")
 
 
@@ -51,6 +53,8 @@ def get_monthly_favorites(public_slug: str):
 
 
 @router.get("/clubs/{public_slug}/monthly-favorites/{highlight_id}/media")
-def get_monthly_favorite_media(public_slug: str, highlight_id: UUID):
+def get_monthly_favorite_media(public_slug: str, highlight_id: UUID, thumb: bool = False):
     storage_key = store.resolve_public_monthly_favorite_media(public_slug, highlight_id)
+    if thumb:
+        return media_storage.thumbnail_response(storage_key)
     return media_storage.playback_response(storage_key, f"vivoo-destacado-{str(highlight_id)[:8]}.mp4")

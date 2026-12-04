@@ -210,3 +210,40 @@ def test_background_transcode_is_frozen_while_foreground_work_runs():
     runner.join(timeout=10)
     assert processor._background["process"] is None
     assert subprocess.run(["true"]).returncode == 0
+
+
+def test_teammates_are_told_who_added_them():
+    from jobs.highlight_worker import delivery_caption
+
+    assert delivery_caption({"display_name": "Martín"}) == "Hola Martín, tu highlight de vivoo ya está listo."
+    assert delivery_caption({"display_name": "Juan", "invited_by": "Martín"}) == (
+        "Hola Juan, Martín te sumó a su partido en vivoo. Acá va tu highlight."
+    )
+    assert delivery_caption({"display_name": "Jugador 3", "invited_by": "Martín"}).startswith("Hola, Martín te sumó")
+
+
+def test_published_video_gets_a_small_thumbnail(tmp_path: Path):
+    import shutil
+    import subprocess
+
+    import pytest
+
+    from clipping.highlight_processor import make_thumbnail, thumbnail_key
+
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg no disponible")
+    video = tmp_path / "recordings/one.mp4"
+    video.parent.mkdir(parents=True)
+    subprocess.run([
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+        "-i", "testsrc=size=1920x1080:rate=10", "-t", "3", "-c:v", "libx264", str(video),
+    ], check=True)
+    key = thumbnail_key("recordings/one.mp4")
+    assert key == "thumbnails/recordings/one.jpg"
+    output = make_thumbnail(video, tmp_path / key)
+    size = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0", str(output)],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    assert size == "640,360"
+    assert output.stat().st_size < 200_000

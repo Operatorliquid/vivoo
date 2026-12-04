@@ -2,6 +2,7 @@ from fastapi import HTTPException
 import asyncio
 import hashlib
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -207,3 +208,22 @@ def test_a_completion_retry_while_the_match_is_still_being_joined_waits(tmp_path
     lock.unlink()
     storage.complete_resumable(reservation["upload_id"], reservation["storage_key"], len(content), checksum)
     assert (tmp_path / reservation["storage_key"]).read_bytes() == content
+
+
+def test_thumbnail_is_served_as_a_picture_and_missing_ones_are_a_404(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        media_storage_module,
+        "settings",
+        SimpleNamespace(local_media_root=str(tmp_path), s3_media_bucket="", aws_region="us-east-1"),
+    )
+    storage = MediaStorage()
+    with pytest.raises(HTTPException) as missing:
+        storage.thumbnail_response("highlights/one.mp4")
+    assert missing.value.status_code == 404
+
+    picture = tmp_path / "thumbnails/highlights/one.jpg"
+    picture.parent.mkdir(parents=True)
+    picture.write_bytes(b"jpg")
+    response = storage.thumbnail_response("highlights/one.mp4")
+    assert response.media_type == "image/jpeg"
+    assert Path(response.path) == picture

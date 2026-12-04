@@ -134,7 +134,7 @@ export function PlayerPage() {
                   {media.highlights.map((highlight) => (
                     <li key={highlight.id} className="clip">
                       {highlight.media_path ? (
-                        <video controls preload="metadata" src={mediaUrl(highlight.media_path)} />
+                        <video controls playsInline preload="none" poster={`${mediaUrl(highlight.media_path)}?thumb=1`} src={mediaUrl(highlight.media_path)} />
                       ) : (
                         <div className="clip__pending">
                           <Icon name="play" size={16} />

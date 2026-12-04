@@ -123,6 +123,8 @@ export type OwnerHighlight = {
   status: 'processing' | 'available' | 'failed';
   media_path: string | null;
   download_path: string | null;
+  /** Small still picture for lists (never the video itself). */
+  thumbnail_path?: string | null;
 };
 export type OwnerMonthlyFavorite = Pick<OwnerHighlight,
   'id' | 'display_id' | 'title' | 'field_id' | 'field_name' | 'session_id' | 'session_code' |
@@ -177,6 +179,8 @@ export type OwnerLibraryRecording = {
   download_path: string | null;
   /** Codec of ``media_path`` ("h264" or "hevc"); H.265 matches get a 1080p copy. */
   video_codec?: string | null;
+  /** Small still picture for lists (never the video itself). */
+  thumbnail_path?: string | null;
   fallback_media_path?: string | null;
   fallback_status?: 'processing' | 'available' | 'failed' | null;
 };
@@ -673,7 +677,17 @@ export function getPublicMonthlyFavorites(publicSlug: string) {
   return request<PublicMonthlyFavoritesPage>(`/public/clubs/${encodeURIComponent(publicSlug)}/monthly-favorites`);
 }
 
-export function startSession(fieldToken: string, payload: { display_name: string; phone_e164: string; recording_consent: true; messaging_consent: boolean }, requestId: string) {
+export type SessionTeammate = { display_name: string; phone_e164: string };
+
+export function startSession(
+  fieldToken: string,
+  payload: {
+    display_name: string; phone_e164: string; recording_consent: true; messaging_consent: boolean;
+    /** Up to three team-mates registered in the same scan. */
+    teammates?: SessionTeammate[]; teammates_consent?: boolean;
+  },
+  requestId: string,
+) {
   return request<SessionResponse>(`/public/fields/${fieldToken}/sessions`, {
     method: 'POST',
     headers: { 'Idempotency-Key': `qr-${requestId}` },

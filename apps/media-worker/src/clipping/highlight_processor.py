@@ -129,10 +129,14 @@ def build_ffmpeg_command(request: ClipRequest) -> list[str]:
     return command
 
 
-def build_publish_command(request: WatermarkRequest, hevc: bool = False) -> list[str]:
+def build_publish_command(
+    request: WatermarkRequest, hevc: bool = False, even_interval: float | None = None,
+) -> list[str]:
     """Publish a match as-is: a remux takes seconds instead of a full re-encode.
 
     H.265 is tagged ``hvc1`` so Safari and Chrome's hardware decoders accept it.
+    ``even_interval`` (seconds per frame) also spaces the frames evenly, still
+    without re-encoding (see ``even_timestamps_filter``).
     """
     if request.source_path.resolve() == request.output_path.resolve():
         raise ValueError("La salida debe ser distinta del archivo fuente")
@@ -140,6 +144,7 @@ def build_publish_command(request: WatermarkRequest, hevc: bool = False) -> list
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
         "-i", str(request.source_path),
         "-map", "0:v:0", "-map", "0:a?", "-c:v", "copy", *(["-tag:v", "hvc1"] if hevc else []),
+        *(["-bsf:v", even_timestamps_filter(even_interval)] if even_interval else []),
         "-c:a", "aac", "-b:a", "128k",
         "-movflags", "+faststart", str(request.output_path),
     ]
@@ -281,14 +286,145 @@ def _run_background(command: list[str], timeout: int, label: str) -> None:
         raise RuntimeError(f"FFmpeg no pudo procesar {label}: {detail}")
 
 
+# --- Even frame times -------------------------------------------------------
+# The camera films at a steady rate, but when the club's network hiccups the
+# frames reach the PC in bursts and get stamped with their arrival time: ten
+# frames "at the same instant", then half a second of nothing. Every frame is
+# there, yet players show it as a stutter (and a re-encode drops the frames
+# that share a timestamp). The fix is to write the frames back at an even pace,
+# following the original clock closely enough to stay in step with the sound.
+TIMING_GAIN = 0.2          # share of the pace corrected per second of lag
+TIMING_MAX_CORRECTION = 0.10   # the pace never changes more than 10%
+TIMING_LEAD = 0.12         # bursts arrive late: aim this far ahead of their stamp
+TIMING_JUMP = 1.5          # a hole this long is real (frames lost): keep it
+IRREGULAR_SHARE = 0.05     # below this share of uneven steps a video is left alone
+
+
+@dataclass(frozen=True)
+class FrameTiming:
+    interval: float    # seconds between frames at the camera's real rate
+    irregular: float   # share of frames that are not one interval apart
+
+    @property
+    def uneven(self) -> bool:
+        return self.irregular > IRREGULAR_SHARE
+
+
+def frame_timing_from_stamps(runs: list[list[float]]) -> FrameTiming | None:
+    """Real frame interval and unevenness from the frame times of one or more stretches."""
+    window = 50
+    means: list[float] = []
+    steps: list[float] = []
+    for run in runs:
+        steps.extend(later - earlier for earlier, later in zip(run, run[1:]))
+        means.extend(
+            (run[index + window] - run[index]) / window for index in range(0, len(run) - window, 5)
+        )
+    if not means or not steps:
+        return None
+    means.sort()
+    interval = means[len(means) // 2]
+    if not 1 / 120 <= interval <= 1 / 5:
+        return None
+    uneven = sum(1 for step in steps if step < interval * 0.8 or step > interval * 1.25)
+    return FrameTiming(interval, uneven / len(steps))
+
+
+def measure_frame_timing(path: Path, duration: float | None = None) -> FrameTiming | None:
+    """Sample the frame times of ``path``; ``None`` when they cannot be trusted."""
+    command = ["ffprobe", "-v", "error", "-select_streams", "v:0"]
+    if duration is not None and duration > 240:
+        # A long match: three 40-second samples tell the same story as the whole file.
+        command.extend([
+            "-read_intervals", ",".join(f"{duration * share:.0f}%+40" for share in (0.1, 0.5, 0.85)),
+        ])
+    command.extend(["-show_entries", "packet=pts_time,dts_time", "-of", "csv=p=0", str(path)])
+    try:
+        probe = subprocess.run(command, check=True, capture_output=True, text=True, timeout=180)
+    except (subprocess.SubprocessError, OSError):
+        return None
+    runs: list[list[float]] = [[]]
+    for line in probe.stdout.splitlines():
+        parts = line.strip().split(",")
+        try:
+            pts, dts = float(parts[0]), float(parts[1])
+        except (ValueError, IndexError):
+            continue
+        if abs(pts - dts) > 0.0005:
+            return None  # frames stored out of order (B-frames): leave the video alone
+        if runs[-1] and not 0 <= pts - runs[-1][-1] < 5:
+            runs.append([])
+        runs[-1].append(pts)
+    return frame_timing_from_stamps(runs)
+
+
+def even_timestamps_filter(interval: float) -> str:
+    """FFmpeg bitstream filter that spaces the frames ``interval`` seconds apart.
+
+    Each frame goes one interval after the previous one, a little faster or
+    slower (never more than 10%) to follow the original clock. Only a hole
+    longer than ``TIMING_JUMP`` seconds is kept, because there the frames were
+    really lost. Nothing is decoded: it works on a plain copy.
+    """
+    def expression(stamp: str, previous: str) -> str:
+        lag = f"(({stamp}-{previous})*TB-{interval:.6f}-{TIMING_LEAD})"
+        return (
+            f"if(eq(N,0),{stamp},if(gt({lag},{TIMING_JUMP}),{stamp}-{TIMING_LEAD}/TB,"
+            f"{previous}+({interval:.6f}/TB)*(1+clip({TIMING_GAIN}*{lag},"
+            f"-{TIMING_MAX_CORRECTION},{TIMING_MAX_CORRECTION}))))"
+        ).replace(",", "\\,")
+    return f"setts=pts={expression('PTS', 'PREV_OUTPTS')}:dts={expression('DTS', 'PREV_OUTDTS')}"
+
+
+def build_even_timestamps_command(source: Path, output_path: Path, interval: float) -> list[str]:
+    if source.resolve() == output_path.resolve():
+        raise ValueError("La salida debe ser distinta del archivo fuente")
+    return [
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
+        "-map", "0:v:0", "-map", "0:a?", "-c", "copy",
+        "-bsf:v", even_timestamps_filter(interval), str(output_path),
+    ]
+
+
+def even_timestamps(source: Path, output_path: Path, timing: FrameTiming | None = None) -> Path | None:
+    """Copy of ``source`` with evenly spaced frames, or ``None`` when it needs none.
+
+    It never raises: a video with uneven frames is still better than no video.
+    """
+    try:
+        timing = timing or measure_frame_timing(source)
+        if timing is None or not timing.uneven:
+            return None
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        _run(build_even_timestamps_command(source, output_path, timing.interval), 900, "los tiempos del video")
+        if not output_path.is_file() or output_path.stat().st_size == 0:
+            raise RuntimeError("FFmpeg no generó el video con tiempos parejos")
+        return output_path
+    except Exception as error:
+        print(f"Frame times left as recorded: {error}", flush=True)
+        output_path.unlink(missing_ok=True)
+        return None
+
+
 def assemble_highlight(request: ClipRequest) -> Path:
     request.output_path.parent.mkdir(parents=True, exist_ok=True)
     if request.watermark_path is not None and request.watermark_width is None:
         size = video_size(request.source_path)
         if size is not None:
             request = replace(request, watermark_width=mark_width_for(*size, fit_1080=request.fit_1080))
-    # 4K re-encoding runs near 2x real time on the server; leave ample margin.
-    _run(build_ffmpeg_command(request), max(900, request.duration_seconds * 30), "el highlight")
+    # Frames that arrived in bursts are spaced evenly first; otherwise the
+    # encoder drops the ones that share a timestamp and the clip stutters.
+    evened = even_timestamps(
+        request.source_path, request.output_path.with_name(request.output_path.stem + ".even.mp4"),
+    )
+    if evened is not None:
+        request = replace(request, source_path=evened)
+    try:
+        # 4K re-encoding runs near 2x real time on the server; leave ample margin.
+        _run(build_ffmpeg_command(request), max(900, request.duration_seconds * 30), "el highlight")
+    finally:
+        if evened is not None:
+            evened.unlink(missing_ok=True)
     return request.output_path
 
 
@@ -314,11 +450,17 @@ def watermark_recording(request: WatermarkRequest, burn_watermark: bool = False)
     duration = _media_duration(request.source_path)
     codec = video_codec(request.source_path)
     if not burn_watermark and (codec == "h264" or codec.startswith("hevc")):
-        _run(
-            build_publish_command(request, hevc=codec.startswith("hevc")),
-            max(300, int(duration / 10) + 120),
-            "el partido completo",
-        )
+        timing = measure_frame_timing(request.source_path, duration)
+        timeout = max(300, int(duration / 10) + 120)
+        hevc = codec.startswith("hevc")
+        if timing is not None and timing.uneven:
+            try:
+                _run(build_publish_command(request, hevc, timing.interval), timeout, "el partido completo")
+                return request.output_path
+            except RuntimeError as error:
+                # Publishing matters more than the even pace: go on as recorded.
+                print(f"Frame times left as recorded: {error}", flush=True)
+        _run(build_publish_command(request, hevc), timeout, "el partido completo")
         return request.output_path
     browser_ready = codec == "h264"
     timeout = min(21_600, max(600, int(duration * 4) + 300))
@@ -331,6 +473,30 @@ def watermark_recording(request: WatermarkRequest, burn_watermark: bool = False)
         "el partido completo",
     )
     return request.output_path
+
+
+def thumbnail_key(storage_key: str) -> str:
+    """Where the still picture of a published video lives (the API uses the same rule)."""
+    name = storage_key.rsplit("/", 1)[-1]
+    stem = storage_key.rsplit(".", 1)[0] if "." in name else storage_key
+    return f"thumbnails/{stem}.jpg"
+
+
+def build_thumbnail_command(video: Path | str, output_path: Path, at_seconds: float = 1.0) -> list[str]:
+    return [
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-ss", f"{at_seconds:.2f}", "-i", str(video),
+        "-frames:v", "1", "-vf", "scale=640:-2", "-q:v", "5", str(output_path),
+    ]
+
+
+def make_thumbnail(video: Path | str, output_path: Path, at_seconds: float = 1.0) -> Path:
+    """One small JPEG so the library shows a picture instead of opening the 4K video."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    _run(build_thumbnail_command(video, output_path, at_seconds), 120, "la miniatura")
+    if not output_path.is_file() or output_path.stat().st_size == 0:
+        raise RuntimeError("FFmpeg no generó la miniatura")
+    return output_path
 
 
 def exceeds_1080p(path: Path) -> bool:

@@ -365,6 +365,26 @@ class MediaStorage:
             return False
         return digest.hexdigest() == checksum
 
+    def thumbnail_response(self, storage_path: str) -> Response:
+        """Small still picture of a video, so lists never open the video itself."""
+        safe_path = self._safe_path(thumbnail_key(storage_path))
+        if settings.s3_media_bucket:
+            url = _s3_client().generate_presigned_url(
+                "get_object",
+                Params={
+                    "Bucket": settings.s3_media_bucket,
+                    "Key": safe_path.as_posix(),
+                    "ResponseContentType": "image/jpeg",
+                    "ResponseCacheControl": "private, max-age=86400",
+                },
+                ExpiresIn=getattr(settings, "playback_ttl_seconds", settings.presign_ttl_seconds),
+            )
+            return RedirectResponse(url, status_code=307, headers={"Cache-Control": "private, max-age=300"})
+        media_path = Path(settings.local_media_root) / safe_path
+        if not media_path.is_file():
+            raise HTTPException(status_code=404, detail="Miniatura no disponible")
+        return FileResponse(media_path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
     def playback_response(self, storage_path: str, filename: str, download: bool = False) -> Response:
         safe_path = self._safe_path(storage_path)
         disposition = "attachment" if download else "inline"
@@ -393,6 +413,12 @@ class MediaStorage:
             content_disposition_type=disposition,
             headers={"Cache-Control": "private, no-store"},
         )
+
+
+def thumbnail_key(storage_key: str) -> str:
+    """Where the still picture of ``storage_key`` lives (written by the media worker)."""
+    stem = storage_key.rsplit(".", 1)[0] if "." in storage_key.rsplit("/", 1)[-1] else storage_key
+    return f"thumbnails/{stem}.jpg"
 
 
 media_storage = MediaStorage()

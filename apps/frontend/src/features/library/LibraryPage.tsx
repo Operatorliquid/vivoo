@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Dialog, EmptyState, Icon, MenuItem, OverflowMenu, Segmented, StatusPill, TextField } from '@courtvision/design-system';
 import type { CaptureState } from '@courtvision/design-system';
 import type { OwnerConsole } from '../../app/useOwnerConsole';
@@ -7,6 +7,7 @@ import { getDesktopRuntime, publicMediaUrl } from '../../lib/api';
 import { MatchVideo } from '../replay/MatchVideo';
 import { bestSource } from '../replay/matchQuality';
 import { ReplayOverlay } from '../replay/ReplayOverlay';
+import { VideoThumb } from '../replay/VideoThumb';
 import { useLocalReplays } from '../replay/useLocalReplays';
 import type { OwnerHighlight, OwnerLibraryRecording } from '../../lib/api';
 
@@ -28,6 +29,11 @@ const sourceOf = (item: LibraryItem) => {
   if (item.kind === 'recording') return bestSource(matchSources(item));
   return item.media_path ? publicMediaUrl(item.media_path) : null;
 };
+
+const thumbnailOf = (item: LibraryItem) => (item.thumbnail_path ? publicMediaUrl(item.thumbnail_path) : null);
+
+/** Cards drawn at first and added each time the end of the list is reached. */
+const PAGE_SIZE = 24;
 
 const STATUS: Record<LibraryItem['status'], { state: CaptureState; label: string }> = {
   available: { state: 'live', label: 'Listo' },
@@ -146,6 +152,20 @@ export function LibraryPage({ console: data }: { console: OwnerConsole }) {
       && (!playerQuery || moment.players.some((name) => name.toLocaleLowerCase('es').includes(playerQuery)))
     ));
   }, [date, filter, moments, player]);
+  const [shownCount, setShownCount] = useState(PAGE_SIZE);
+  useEffect(() => { setShownCount(PAGE_SIZE); }, [date, filter, player]);
+  const shown = useMemo(() => visible.slice(0, shownCount), [shownCount, visible]);
+  const moreRef = useRef<HTMLDivElement | null>(null);
+  const hasMore = visible.length > shownCount;
+  useEffect(() => {
+    const sentinel = moreRef.current;
+    if (!sentinel || !hasMore || typeof IntersectionObserver === 'undefined') return undefined;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) setShownCount((count) => count + PAGE_SIZE);
+    }, { rootMargin: '600px' });
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [hasMore, shownCount]);
   const hasFilters = filter !== 'all' || Boolean(date) || Boolean(player.trim());
   const selectableVisible = visible.filter((moment) => moment.status !== 'processing');
   const allVisibleSelected = selectableVisible.length > 0 && selectableVisible.every((moment) => selectedIds.has(moment.id));
@@ -268,8 +288,9 @@ export function LibraryPage({ console: data }: { console: OwnerConsole }) {
           ) : null}
 
           {visible.length > 0 ? (
+            <>
             <ul className="library-grid">
-              {visible.map((moment) => {
+              {shown.map((moment) => {
                 const status = STATUS[moment.status];
                 const canPlay = Boolean(sourceOf(moment) && moment.status === 'available');
                 const isSelected = selectedIds.has(moment.id);
@@ -295,16 +316,7 @@ export function LibraryPage({ console: data }: { console: OwnerConsole }) {
                       aria-label={canPlay ? `Reproducir ${moment.title} de ${moment.field_name}` : `${moment.title} ${status.label}`}
                     >
                       {sourceOf(moment) ? (
-                        <video
-                          muted
-                          playsInline
-                          preload="metadata"
-                          src={sourceOf(moment) ?? undefined}
-                          onLoadedMetadata={(event) => {
-                            const video = event.currentTarget;
-                            if (Number.isFinite(video.duration) && video.duration > 0) video.currentTime = Math.min(0.5, video.duration / 3);
-                          }}
-                        />
+                        <VideoThumb src={thumbnailOf(moment)} />
                       ) : (
                         <span className="library-clip__pending" aria-hidden="true">
                           <Icon name={moment.status === 'failed' ? 'warning' : 'clip'} size={22} />
@@ -354,6 +366,14 @@ export function LibraryPage({ console: data }: { console: OwnerConsole }) {
                 );
               })}
             </ul>
+            {hasMore ? (
+              <div className="library-more" ref={moreRef}>
+                <Button variant="secondary" size="sm" onClick={() => setShownCount((count) => count + PAGE_SIZE)}>
+                  Ver más videos ({visible.length - shownCount})
+                </Button>
+              </div>
+            ) : null}
+            </>
           ) : (
             <EmptyState
               icon="clip"

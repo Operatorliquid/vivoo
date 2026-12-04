@@ -4,6 +4,7 @@ import { Button, EmptyState, Icon, Skeleton } from '@courtvision/design-system';
 import type { OwnerConsole } from '../../app/useOwnerConsole';
 import { CopyValue } from '../../components/CopyValue';
 import { publicMediaUrl } from '../../lib/api';
+import { VideoThumb } from '../replay/VideoThumb';
 
 const dateTime = new Intl.DateTimeFormat('es-AR', { day: '2-digit', month: 'short', year: 'numeric' });
 const momentTime = new Intl.DateTimeFormat('es-AR', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -105,16 +106,7 @@ export function FavoritesPage({ console: data }: { console: OwnerConsole }) {
                   >
                     <span className="favorite-option__check"><Icon name={selected ? 'check' : 'star'} size={16} /></span>
                     <span className="favorite-option__frame">
-                      <video
-                        muted
-                        playsInline
-                        preload="metadata"
-                        src={publicMediaUrl(highlight.media_path!)}
-                        onLoadedMetadata={(event) => {
-                          const video = event.currentTarget;
-                          if (Number.isFinite(video.duration) && video.duration > 0) video.currentTime = Math.min(0.5, video.duration / 3);
-                        }}
-                      />
+                      <VideoThumb src={highlight.thumbnail_path ? publicMediaUrl(highlight.thumbnail_path) : null} />
                       <span>{highlight.duration_seconds}s</span>
                     </span>
                     <span className="favorite-option__body">

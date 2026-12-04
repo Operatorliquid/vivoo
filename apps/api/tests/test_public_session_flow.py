@@ -480,3 +480,57 @@ def test_chunk_upload_completion_is_accepted_by_the_api() -> None:
         upload_id='a' * 40, storage_key='sessions/x/recording_chunk/' + 'a' * 64, size_bytes=10, checksum='a' * 64,
     )
     assert request.media_type == 'recording_chunk'
+
+
+def test_one_scan_registers_up_to_four_players_who_all_get_the_highlights() -> None:
+    response = client.post('/public/fields/field-01/sessions', json={
+        'display_name': 'Martín',
+        'phone_e164': '+5491155550301',
+        'recording_consent': True,
+        'messaging_consent': True,
+        'teammates_consent': True,
+        'teammates': [
+            {'display_name': 'Juan', 'phone_e164': '11 5555 0302'},
+            {'display_name': '', 'phone_e164': '+5491155550303'},
+            # The same number twice (or the registrant's own) is ignored.
+            {'display_name': 'Repetido', 'phone_e164': '+5491155550301'},
+        ],
+    }, headers={'Idempotency-Key': 'four-players-session'})
+    assert response.status_code == 201
+    session = store.sessions[UUID(response.json()['session_id'])]
+    players = [store.players[player_id] for player_id in session.player_ids]
+
+    assert [player.display_name for player in players] == ['Martín', 'Juan', 'Jugador 3']
+    assert [player.phone_e164 for player in players] == ['+5491155550301', '+5491155550302', '+5491155550303']
+    assert [player.invited_by for player in players] == ['', 'Martín', 'Martín']
+    assert all(player.messaging_consent for player in players)
+
+    # Scanning again still starts a new match, exactly as before.
+    again = client.post('/public/fields/field-01/sessions', json={
+        'display_name': 'Otro turno', 'phone_e164': '+5491155550309',
+        'recording_consent': True, 'messaging_consent': True,
+    }, headers={'Idempotency-Key': 'four-players-next-turn'})
+    assert again.json()['session_id'] != response.json()['session_id']
+    assert session.ended_at is not None
+
+
+def test_teammates_need_the_registrants_confirmation_and_are_capped_at_three() -> None:
+    base = {'display_name': 'Sola', 'phone_e164': '+5491155550311', 'recording_consent': True, 'messaging_consent': True}
+    mate = {'display_name': 'Ana', 'phone_e164': '+5491155550312'}
+    without_consent = client.post('/public/fields/field-01/sessions', json={**base, 'teammates': [mate]}, headers={'Idempotency-Key': 'mates-no-consent'})
+    too_many = client.post('/public/fields/field-01/sessions', json={
+        **base, 'teammates_consent': True,
+        'teammates': [{**mate, 'phone_e164': f'+549115555032{index}'} for index in range(4)],
+    }, headers={'Idempotency-Key': 'mates-too-many'})
+    assert without_consent.status_code == 422
+    assert too_many.status_code == 422
+
+
+def test_deleting_a_video_also_removes_its_thumbnail() -> None:
+    from services.media_storage import thumbnail_key
+    from services.store import LocalStore, RecordingRecord
+
+    assert thumbnail_key('highlights/abc.mp4') == 'thumbnails/highlights/abc.jpg'
+    assert thumbnail_key('recordings/abc-1080p.mp4') == 'thumbnails/recordings/abc-1080p.jpg'
+    recording = RecordingRecord(UUID(int=1), UUID(int=2), 'recordings/abc.mp4')
+    assert LocalStore._recording_keys(recording) == ['recordings/abc.mp4', 'thumbnails/recordings/abc.jpg']

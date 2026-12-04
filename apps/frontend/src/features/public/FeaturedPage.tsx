@@ -52,7 +52,7 @@ export function FeaturedPage() {
               <ul className="featured-public__grid">
                 {page.items.map((item, index) => (
                   <li key={item.id} className={index === 0 ? 'is-lead' : ''}>
-                    <video controls playsInline preload="metadata" src={publicMediaUrl(item.media_path)} />
+                    <video controls playsInline preload="none" poster={`${publicMediaUrl(item.media_path)}?thumb=1`} src={publicMediaUrl(item.media_path)} />
                     <div>
                       <span className="featured-public__rank">{String(index + 1).padStart(2, '0')}</span>
                       <div>

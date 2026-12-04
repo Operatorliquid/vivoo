@@ -9,7 +9,9 @@ from clipping.highlight_processor import (
     hold_background,
     exceeds_1080p,
     join_recording_chunks,
+    make_thumbnail,
     release_background,
+    thumbnail_key,
     published_video_codec,
     transcode_recording_fallback,
     video_codec,
@@ -19,6 +21,16 @@ from delivery.evolution_client import EvolutionApiClient
 from delivery.outbox import DeliveryOutbox, DeliveryItem
 from storage.media_repository import MediaRepository
 from worker_api_client import WorkerApiClient
+
+
+def delivery_caption(recipient: dict) -> str:
+    """Team-mates did not scan the QR themselves: tell them who added them."""
+    name = str(recipient.get("display_name") or "").strip()
+    invited_by = str(recipient.get("invited_by") or "").strip()
+    if invited_by:
+        greeting = "Hola" if not name or name.startswith("Jugador ") else f"Hola {name}"
+        return f"{greeting}, {invited_by} te sumó a su partido en vivoo. Acá va tu highlight."
+    return f"Hola {name}, tu highlight de vivoo ya está listo."
 
 
 class HighlightWorker:
@@ -115,6 +127,7 @@ class HighlightWorker:
             else:
                 raise RuntimeError(f"Tipo de procesamiento desconocido: {job_type}")
             self.media.publish(output_key, output_path)
+            self._publish_thumbnail(output_key, output_path)
             if job_type == "assemble_highlight":
                 self._enqueue_deliveries(job)
             if published_codec is not None:
@@ -148,13 +161,26 @@ class HighlightWorker:
                 release_background()
         return True
 
+    def _publish_thumbnail(self, output_key: str, output_path: Path) -> None:
+        """Still picture for the library. Never fails the video it belongs to."""
+        thumbnail_path: Path | None = None
+        try:
+            key = thumbnail_key(output_key)
+            thumbnail_path = make_thumbnail(output_path, self.media.working_path(key))
+            self.media.publish(key, thumbnail_path)
+        except Exception as error:
+            print(f"Thumbnail skipped for {output_key}: {error}", flush=True)
+        finally:
+            if thumbnail_path is not None:
+                self.media.release(thumbnail_path)
+
     def _enqueue_deliveries(self, job: dict) -> None:
         for recipient in job.get("delivery_recipients", []):
             media_url = f"{self.public_media_base_url}/public/access/{recipient['access_token']}/highlights/{job['resource_id']}"
             self.delivery_outbox.enqueue(
                 str(job["job_id"]), str(job["resource_id"]), recipient["phone_e164"],
                 recipient["display_name"], media_url,
-                f"Hola {recipient['display_name']}, tu highlight de vivoo ya está listo.",
+                delivery_caption(recipient),
                 str(job.get("evolution_instance") or (self.evolution.config.instance if self.evolution else "courtvision")),
             )
 

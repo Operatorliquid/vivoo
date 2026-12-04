@@ -62,7 +62,7 @@ class MediaRepository:
             str(local_path),
             self.s3_bucket,
             relative.as_posix(),
-            ExtraArgs={"ContentType": "video/mp4"},
+            ExtraArgs={"ContentType": "image/jpeg" if relative.suffix == ".jpg" else "video/mp4"},
         )
 
     def delete(self, storage_key: str) -> None:

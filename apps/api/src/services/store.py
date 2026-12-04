@@ -22,6 +22,7 @@ from services.detector_presets import (
     validate_overrides,
 )
 from services.evolution_service import owner_instance_name
+from services.media_storage import thumbnail_key
 from services.platform_settings import SHARED_WHATSAPP_INSTANCE, platform_settings
 
 DEMO_FIELD_ID = UUID("3b4b1c7d-4e0d-4a65-8f71-9c0c9c0e0202")
@@ -61,6 +62,9 @@ class PlayerRecord:
     display_name: str
     phone_e164: str
     messaging_consent: bool
+    # Name of the player who registered this one from the court QR ("" when
+    # the player scanned it personally).
+    invited_by: str = ""
 
 
 @dataclass
@@ -251,7 +255,10 @@ class LocalStore:
             return
         payload = {
             "players": [
-                {"id": str(item.id), "display_name": item.display_name, "phone_e164": item.phone_e164, "messaging_consent": item.messaging_consent}
+                {
+                    "id": str(item.id), "display_name": item.display_name, "phone_e164": item.phone_e164,
+                    "messaging_consent": item.messaging_consent, "invited_by": item.invited_by,
+                }
                 for item in self.players.values()
             ],
             "player_access": [
@@ -332,7 +339,10 @@ class LocalStore:
 
     def _restore_runtime(self, payload: dict[str, object]) -> None:
         self.players = {
-            UUID(str(item["id"])): PlayerRecord(UUID(str(item["id"])), str(item["display_name"]), str(item["phone_e164"]), bool(item["messaging_consent"]))
+            UUID(str(item["id"])): PlayerRecord(
+                UUID(str(item["id"])), str(item["display_name"]), str(item["phone_e164"]),
+                bool(item["messaging_consent"]), str(item.get("invited_by") or ""),
+            )
             for item in payload.get("players", [])
         }
         raw_access = payload.get("player_access", [])
@@ -1365,7 +1375,8 @@ class LocalStore:
 
     @staticmethod
     def _recording_keys(recording: RecordingRecord) -> list[str]:
-        return [key for key in (recording.storage_key, recording.fallback_storage_key) if key]
+        keys = [key for key in (recording.storage_key, recording.fallback_storage_key) if key]
+        return keys + [thumbnail_key(key) for key in keys]
 
     @staticmethod
     def _full_recording_expired(session: SessionRecord, now: datetime | None = None) -> bool:
@@ -1460,7 +1471,8 @@ class LocalStore:
             raise HTTPException(status_code=404, detail="Momento no encontrado")
         if highlight.status == "processing":
             raise HTTPException(status_code=409, detail="Esperá a que el video termine de procesarse para eliminarlo")
-        return list(dict.fromkeys(key for key in (highlight.storage_key, highlight.source_storage_key) if key))
+        keys = list(dict.fromkeys(key for key in (highlight.storage_key, highlight.source_storage_key) if key))
+        return keys + ([thumbnail_key(highlight.storage_key)] if highlight.storage_key else [])
 
     def delete_owner_highlight(self, owner_id: str, highlight_id: UUID) -> None:
         self.owner_highlight_storage_keys(owner_id, highlight_id)
@@ -1526,6 +1538,26 @@ class LocalStore:
         access_token = self._register_player_access(session, player)
         consent = ConsentRecord(uuid4(), player.id, session.id, request.recording_consent, request.messaging_consent, request.policy_version, now)
         self.consents[consent.id] = consent
+        # Team-mates registered in the same scan: same match, their own link
+        # and their own copy of every highlight.
+        seen_phones = {player.phone_e164}
+        teammates: list[PlayerRecord] = []
+        for position, teammate in enumerate(request.teammates, start=2):
+            if teammate.phone_e164 in seen_phones:
+                continue
+            seen_phones.add(teammate.phone_e164)
+            mate = PlayerRecord(
+                uuid4(), teammate.display_name or f"Jugador {position}", teammate.phone_e164, True,
+                invited_by=request.display_name,
+            )
+            teammates.append(mate)
+            session.player_ids.append(mate.id)
+            self.players[mate.id] = mate
+            self._register_player_access(session, mate)
+            mate_consent = ConsentRecord(
+                uuid4(), mate.id, session.id, True, True, f"{request.policy_version}+registrado-por-companero", now,
+            )
+            self.consents[mate_consent.id] = mate_consent
         self.sessions[session.id] = session
         self.sessions_by_token[session.token] = session.id
         self.idempotency[idem_key] = session.id
@@ -1541,6 +1573,12 @@ class LocalStore:
             f"{request.display_name} · {context['field_name']}", now,
             field_id=field_id, session_id=session.id, href=f"/fields/{field_id}",
         )
+        for mate in teammates:
+            self._activity(
+                f"player:{mate.id}:registered", "player", "info", "Jugador registrado",
+                f"{mate.display_name} · {context['field_name']} · sumado por {request.display_name}", now,
+                field_id=field_id, session_id=session.id, href=f"/fields/{field_id}",
+            )
         self._persist_runtime()
         return session, player, access_token
 
@@ -1931,6 +1969,7 @@ class LocalStore:
                     {
                         "phone_e164": self.players[player_id].phone_e164,
                         "display_name": self.players[player_id].display_name,
+                        "invited_by": self.players[player_id].invited_by,
                         "access_token": self._register_player_access(session, self.players[player_id]),
                     }
                     for player_id in session.player_ids

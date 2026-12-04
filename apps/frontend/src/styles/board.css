@@ -385,6 +385,20 @@
   background: linear-gradient(180deg, rgba(0, 0, 0, .24), transparent 38%, rgba(0, 0, 0, .42));
 }
 .library-clip__frame video { width: 100%; height: 100%; display: block; object-fit: cover; pointer-events: none; }
+/* Still picture of a video in lists (the video itself loads only when played). */
+.video-thumb { width: 100%; height: 100%; display: block; object-fit: cover; pointer-events: none; }
+.video-thumb--empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-style: normal;
+  color: rgba(255, 255, 255, .46);
+  background:
+    radial-gradient(circle at 62% 24%, var(--brand-glow), transparent 34%),
+    var(--media-canvas);
+}
+.library-more { display: flex; justify-content: center; padding: var(--space-5) 0 var(--space-2); }
 .library-clip__pending {
   position: absolute;
   inset: 0;

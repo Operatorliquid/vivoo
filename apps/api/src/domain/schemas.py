@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 EventType = Literal["gesture", "manual", "physical_button", "automatic_sport_event"]
@@ -20,6 +20,25 @@ class FieldContext(BaseModel):
     recording_status: Literal["idle", "starting", "recording", "stopping"] = "idle"
 
 
+def normalize_whatsapp_phone(value: object) -> str:
+    raw = str(value).strip()
+    digits = "".join(character for character in raw if character.isdigit())
+    explicit_international = raw.startswith("+") or digits.startswith("00")
+    if digits.startswith("00"):
+        digits = digits[2:]
+    if explicit_international or digits.startswith("54"):
+        if digits.startswith("54") and not digits.startswith("549"):
+            digits = f"549{digits[2:].lstrip('0')}"
+        return f"+{digits}"
+    local = digits.lstrip("0")
+    if len(local) == 12:
+        for index in (2, 3, 4):
+            if local[index:index + 2] == "15":
+                local = f"{local[:index]}{local[index + 2:]}"
+                break
+    return f"+549{local}"
+
+
 class StartSessionRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
@@ -29,25 +48,33 @@ class StartSessionRequest(BaseModel):
     messaging_consent: bool
     policy_version: str = Field(default="2026-01", max_length=32)
 
+    # Team-mates the player who scans registers in the same step (up to three):
+    # they receive the highlights of the match too.
+    teammates: list["TeammateRequest"] = Field(default_factory=list, max_length=3)
+    teammates_consent: bool = False
+
     @field_validator("phone_e164", mode="before")
     @classmethod
-    def normalize_whatsapp_phone(cls, value: object) -> str:
-        raw = str(value).strip()
-        digits = "".join(character for character in raw if character.isdigit())
-        explicit_international = raw.startswith("+") or digits.startswith("00")
-        if digits.startswith("00"):
-            digits = digits[2:]
-        if explicit_international or digits.startswith("54"):
-            if digits.startswith("54") and not digits.startswith("549"):
-                digits = f"549{digits[2:].lstrip('0')}"
-            return f"+{digits}"
-        local = digits.lstrip("0")
-        if len(local) == 12:
-            for index in (2, 3, 4):
-                if local[index:index + 2] == "15":
-                    local = f"{local[:index]}{local[index + 2:]}"
-                    break
-        return f"+549{local}"
+    def _normalize_phone(cls, value: object) -> str:
+        return normalize_whatsapp_phone(value)
+
+    @model_validator(mode="after")
+    def _teammates_need_consent(self) -> "StartSessionRequest":
+        if self.teammates and not self.teammates_consent:
+            raise ValueError("Confirmá que tus compañeros aceptan recibir sus videos por WhatsApp")
+        return self
+
+
+class TeammateRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    display_name: str = Field(default="", max_length=100)
+    phone_e164: str = Field(pattern=r"^\+[1-9][0-9]{7,14}$")
+
+    @field_validator("phone_e164", mode="before")
+    @classmethod
+    def _normalize_phone(cls, value: object) -> str:
+        return normalize_whatsapp_phone(value)
 
 
 class SessionJoinResponse(BaseModel):
