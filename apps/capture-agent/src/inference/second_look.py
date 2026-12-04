@@ -151,10 +151,14 @@ class SecondLook:
             self._pending = deque(kept)
 
     def start(self) -> None:
-        if self._thread and self._thread.is_alive():
+        if self._thread and self._thread.is_alive() and not self._stop.is_set():
             return
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._run, name="courtvision-second-look", daemon=True)
+        # A thread that was told to stop may still be finishing: it keeps its
+        # own stop signal, and a new one starts with a new signal.
+        self._stop = threading.Event()
+        self._thread = threading.Thread(
+            target=self._run, args=(self._stop,), name="courtvision-second-look", daemon=True,
+        )
         self._thread.start()
 
     def stop(self) -> None:
@@ -172,8 +176,8 @@ class SecondLook:
 
     # -- background work -------------------------------------------------------------
 
-    def _run(self) -> None:
-        while not self._stop.is_set():
+    def _run(self, stop: threading.Event) -> None:
+        while not stop.is_set():
             with self._condition:
                 if not self._pending:
                     self._condition.wait(1.0)

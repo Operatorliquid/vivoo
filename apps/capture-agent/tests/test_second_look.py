@@ -279,5 +279,14 @@ def test_background_thread_confirms_and_survives_errors(tmp_path: Path) -> None:
         while not look.last_error and time.time() < deadline:
             time.sleep(0.05)
         assert look.last_error and look._thread.is_alive()     # type: ignore[union-attr]
+        # Stopped and started again at once (the detector moved to another stream): it keeps working.
+        look.detector = FakeDetector(range(20, 34))
+        look.stop()
+        look.start()
+        look.request((0.5, 0.18), 0.1, now - AFTER_SECONDS - 1.0)
+        deadline = time.time() + 5
+        while len(confirmed) < 2 and time.time() < deadline:
+            time.sleep(0.05)
+        assert len(confirmed) == 2
     finally:
         look.stop()
