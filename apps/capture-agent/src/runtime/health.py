@@ -58,7 +58,7 @@ def cpu_times() -> tuple[float, float] | None:
             return _windows_cpu_times()
         if sys.platform.startswith("linux"):
             return _linux_cpu_times()
-    except (OSError, ValueError, AttributeError, IndexError):
+    except Exception:  # measuring must never raise, whatever the platform does
         return None
     return None
 
@@ -77,9 +77,12 @@ def cpu_model() -> str:
                 for line in info:
                     if line.lower().startswith("model name"):
                         return line.split(":", 1)[1].strip()
-    except (OSError, ValueError, IndexError):
+    except Exception:
         pass
-    return platform.processor() or platform.machine() or "desconocido"
+    try:
+        return platform.processor() or platform.machine() or "desconocido"
+    except Exception:
+        return "desconocido"
 
 
 def memory_status() -> tuple[float, float] | None:
@@ -111,7 +114,7 @@ def memory_status() -> tuple[float, float] | None:
             total = values["MemTotal"]
             available = values.get("MemAvailable", values.get("MemFree", 0.0))
             return round(100.0 * (total - available) / total, 1), total / 1024 ** 2
-    except (OSError, ValueError, KeyError, IndexError, AttributeError):
+    except Exception:
         return None
     return None
 
@@ -126,7 +129,7 @@ def system_uptime_seconds() -> float | None:
         if sys.platform.startswith("linux"):
             with open("/proc/uptime", encoding="ascii") as uptime:
                 return float(uptime.read().split()[0])
-    except (OSError, ValueError, AttributeError, IndexError):
+    except Exception:
         return None
     return None
 

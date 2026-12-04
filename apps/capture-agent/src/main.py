@@ -64,8 +64,94 @@ def run_self_test(resource_root: Path | None) -> int:
         checks["pose_runtime"] = True
     except Exception as error:  # pragma: no cover - reported by packaged smoke
         checks["error"] = str(error)
+    checks.update(_self_test_video_paths(locals().get("detector")))
+    checks.update(_self_test_health())
     print(json.dumps(checks))
-    return 0 if all(checks.get(name) is True for name in ("ffmpeg", "ffprobe", "pose_model", "pose_runtime")) else 1
+    required = ("ffmpeg", "ffprobe", "pose_model", "pose_runtime", "live_feed")
+    return 0 if all(checks.get(name) is True for name in required) else 1
+
+
+def _self_test_video_paths(detector: object | None) -> dict[str, object]:
+    """Run the bundled FFmpeg through the live-feed and second-look commands.
+
+    They use options a different FFmpeg build could reject; a detector without
+    frames is the one failure a customer must never be the first to see.
+    """
+    import os
+    import subprocess
+    import tempfile
+    import threading
+    import time
+
+    checks: dict[str, object] = {"live_feed": False}
+    try:
+        from camera.frames import stream_timed_frames
+
+        with tempfile.TemporaryDirectory() as folder:
+            clip = Path(folder) / "clip.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=1280x720:d=8:r=25",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-bf", "0", "-g", "25", "-pix_fmt", "yuv420p", str(clip),
+                ],
+                check=True, capture_output=True, timeout=120,
+            )
+            stop = threading.Event()
+            frames = 0
+            for _frame, filmed_at in stream_timed_frames(str(clip), stop, width=320, height=180, fps=5, realtime=True):
+                frames += filmed_at is not None
+                if frames >= 5:
+                    stop.set()
+            checks["live_feed"] = frames >= 5
+            checks["live_feed_frames"] = frames
+            if detector is None:
+                return checks
+            from inference.monitor import GestureMonitor
+            from inference.second_look import AFTER_SECONDS, Doubt, SecondLook
+
+            segments_dir = Path(folder) / "segments"
+            segments_dir.mkdir()
+            subprocess.run(
+                [
+                    "ffmpeg", "-v", "error", "-y", "-i", str(clip), "-c", "copy", "-f", "segment",
+                    "-segment_time", "2", "-reset_timestamps", "1", "-segment_format", "mpegts",
+                    str(segments_dir / "segment-%06d.ts"),
+                ],
+                check=True, capture_output=True, timeout=120,
+            )
+            segments = sorted(segments_dir.glob("segment-*.ts"))
+            now = time.time()
+            for index, segment in enumerate(segments):
+                finished = now - 2.0 * (len(segments) - 2 - index)
+                os.utime(segment, (finished, finished))
+            rules = GestureMonitor(detector, lambda *_: None, lambda *_: None)  # type: ignore[arg-type]
+            look = SecondLook(detector, lambda: segments, rules.fresh_rules, lambda *_: None, segment_seconds=2.0)
+            look.examine(Doubt((0.5, 0.5), 0.3, now - AFTER_SECONDS - 0.5))
+            checks["second_look"] = look.examined == 1 and not look.last_error
+    except Exception as error:  # pragma: no cover - reported by packaged smoke
+        checks["video_error"] = str(error)[:200]
+    return checks
+
+
+def _self_test_health() -> dict[str, object]:
+    """What the health report can measure on this computer (informative)."""
+    import tempfile
+    import time
+
+    try:
+        from runtime.health import HealthMonitor
+
+        with tempfile.TemporaryDirectory() as folder:
+            monitor = HealthMonitor(Path(folder))
+            monitor.tick()
+            time.sleep(0.3)
+            monitor.tick()
+            report = monitor.snapshot()
+        return {"health": {key: report.get(key) for key in (
+            "cpu_model", "cpu_cores", "cpu_percent", "memory_percent", "memory_gb", "system_uptime_seconds",
+        )}}
+    except Exception as error:  # pragma: no cover - reported by packaged smoke
+        return {"health_error": str(error)[:200]}
 
 
 def main() -> None:
