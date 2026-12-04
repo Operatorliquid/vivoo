@@ -16,6 +16,7 @@ from client.api_client import AgentApiClient, AgentApiError
 from config import DETECTOR_SETTINGS, AgentConfig, apply_detector_settings, normalize_roi, save_config
 from inference.events import NormalizedCaptureEvent, gesture_event, manual_event
 from inference.monitor import GestureMonitor
+from inference.samples import SampleRecorder
 from inference.second_look import SecondLook
 from inference.yolo_pose import YoloPoseDetector
 from local.live_frames import LiveFrames
@@ -84,6 +85,7 @@ class LocalAgentRuntime:
         self._finishing_lock = threading.Lock()
         self._last_heartbeat_try = 0.0
         self._last_heartbeat_status = ""
+        self._sample_lock = threading.Lock()
 
     def _camera_address(self) -> tuple[str, int] | None:
         camera = self.config.camera
@@ -104,6 +106,16 @@ class LocalAgentRuntime:
         second_look = getattr(self.gesture_monitor, "second_look", None)
         if second_look is not None:
             report["second_look"] = second_look.stats()
+        detector = self.gesture_monitor.detector
+        snapshot = self.state.snapshot()
+        report["detector"] = {
+            "engine": getattr(detector, "engine", None),
+            "device": getattr(detector, "engine_device_name", None),
+            "threads": getattr(detector, "engine_threads", None),
+            "target_fps": getattr(detector, "decode_fps", None),
+            "fps": snapshot.get("gesture_inference_fps"),
+            "inference_ms": snapshot.get("gesture_inference_ms"),
+        }
         fresh = self.gesture_monitor.take_near_misses()
         self._near_miss_count += len(fresh)
         self._near_misses = (self._near_misses + fresh)[-8:]
@@ -133,6 +145,8 @@ class LocalAgentRuntime:
                 open_bent_height_ratio=self.config.pose_open_bent_height_ratio,
                 open_bent_spread_ratio=self.config.pose_open_bent_spread_ratio,
                 open_high_spread_ratio=self.config.pose_open_high_spread_ratio,
+                engine_device={1: "cpu", 2: "gpu"}.get(self.config.pose_engine, "auto"),
+                inference_threads=self.config.pose_inference_threads,
             ),
             on_gesture=self._handle_gesture,
             on_status=self._gesture_status,
@@ -162,7 +176,70 @@ class LocalAgentRuntime:
                 detector, self.recorder.segment_files, monitor.fresh_rules, monitor.confirm,
                 segment_seconds=float(self.recorder.SEGMENT_SECONDS), camera_fps=camera_fps,
             ))
+        if self.config.gesture_samples:
+            monitor.attach_samples(SampleRecorder(self._keep_gesture_sample))
         return monitor
+
+    # -- training examples (skeletons, no pictures) --------------------------------
+
+    SAMPLE_SPOOL_BYTES = 3_000_000
+    SAMPLES_PER_REQUEST = 8
+
+    def _sample_spool(self) -> Path:
+        return self.config.resolved_storage_dir / "gesture-samples.jsonl"
+
+    def _keep_gesture_sample(self, sample: dict[str, object]) -> None:
+        """Write one example to disk; it is sent by the main cycle. Never raises."""
+        try:
+            detector = self.gesture_monitor.detector
+            line = json.dumps({
+                **sample,
+                "session": str(self.state.snapshot().get("active_session_id") or "") or None,
+                "app": AGENT_VERSION,
+                "stream": "sub" if self._detector_on_substream() else "main",
+                "target_fps": getattr(detector, "decode_fps", None),
+                "holds": [self.config.gesture_hold_seconds, self.config.gesture_open_hold_seconds],
+            }, separators=(",", ":"))
+            spool = self._sample_spool()
+            with self._sample_lock:
+                if spool.exists() and spool.stat().st_size > self.SAMPLE_SPOOL_BYTES:
+                    return      # the server has not taken them for a long while: stop piling up
+                spool.parent.mkdir(parents=True, exist_ok=True)
+                with spool.open("a", encoding="utf-8") as output:
+                    output.write(line + "\n")
+        except Exception:
+            pass
+
+    def flush_gesture_samples(self) -> int:
+        """Send a few stored examples; they stay on disk until the server takes them."""
+        spool = self._sample_spool()
+        try:
+            with self._sample_lock:
+                if not spool.exists():
+                    return 0
+                lines = [line for line in spool.read_text(encoding="utf-8").splitlines() if line.strip()]
+            batch: list[dict] = []
+            for line in lines[: self.SAMPLES_PER_REQUEST]:
+                try:
+                    batch.append(json.loads(line))
+                except ValueError:
+                    batch.append({})          # a damaged line is dropped with its batch
+            if not batch:
+                return 0
+            good = [item for item in batch if item.get("frames")]
+            if good:
+                self.api.send_gesture_samples(self.config.camera.camera_id, good)
+            with self._sample_lock:
+                # Examples written meanwhile were appended after the ones just sent.
+                current = [line for line in spool.read_text(encoding="utf-8").splitlines() if line.strip()]
+                rest = current[len(batch):]
+                if rest:
+                    spool.write_text("\n".join(rest) + "\n", encoding="utf-8")
+                else:
+                    spool.unlink(missing_ok=True)
+            return len(good)
+        except Exception:
+            return 0    # no internet, an older server: they wait on disk
 
     def safe_status(self) -> dict[str, object]:
         return {
@@ -1079,7 +1156,7 @@ class LocalAgentRuntime:
                 # Light stream: analysed at its own size, decoded at 15 FPS so
                 # the live view stays smooth (the detector takes the newest).
                 detector.frame_size = (1280, 720)
-                detector.decode_fps = 15
+                detector.decode_fps = max(5, min(25, int(self.config.pose_detector_fps or 15)))
             else:
                 detector.frame_size = None
                 detector.decode_fps = 5
@@ -1196,6 +1273,7 @@ class LocalAgentRuntime:
             self._sync_gesture_monitor()
             self.flush_outbox()
             self.flush_media_outbox()
+            self.flush_gesture_samples()
             try:
                 # Cheap when there is nothing to do; catches any match left on
                 # disk without waiting for the next restart.

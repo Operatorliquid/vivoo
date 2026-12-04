@@ -88,6 +88,10 @@ class AgentApiClient:
             payload["health"] = health
         self._request("POST", "/agent/heartbeat", payload)
 
+    def send_gesture_samples(self, device_id: str, samples: list[dict]) -> None:
+        """Skeletons around judged moments (training examples); no pictures."""
+        self._request("POST", "/agent/gesture-samples", {"device_id": device_id, "samples": samples})
+
     def get_camera_config(self, camera_id: str) -> dict:
         _, body = self._request("GET", f"/agent/cameras/{camera_id}/config")
         return json.loads(body)

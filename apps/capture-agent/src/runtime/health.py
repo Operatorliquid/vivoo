@@ -28,6 +28,85 @@ STALL_SECONDS = 20.0
 LINK_CHECK_SECONDS = 30.0
 RECORDING_CHECK_SECONDS = 60.0
 LINK_HISTORY = 20            # ten minutes of link checks
+# Every two minutes Windows is asked who is using the processor, how fast it
+# is really running and how hot it is. A processor at 97% that does a third of
+# the work it did ten minutes before is being slowed down (heat, power plan):
+# only these numbers tell that apart from "it has too much to do".
+PROBE_SECONDS = 120.0
+PROBE_TIMEOUT_SECONDS = 25
+PROBE_SCRIPT = (
+    "$ErrorActionPreference='SilentlyContinue';"
+    "$p=Get-CimInstance Win32_PerfFormattedData_PerfProc_Process|Select-Object Name,PercentProcessorTime;"
+    "$c=Get-CimInstance Win32_PerfFormattedData_Counters_ProcessorInformation -Filter \"Name='_Total'\""
+    "|Select-Object PercentProcessorPerformance,PercentofMaximumFrequency,ProcessorFrequency;"
+    "$t=Get-CimInstance Win32_PerfFormattedData_Counters_ThermalZoneInformation"
+    "|Select-Object Name,Temperature,PercentPassiveLimit;"
+    "@{p=@($p);c=@($c);t=@($t)}|ConvertTo-Json -Compress -Depth 3"
+)
+
+
+def parse_probe(text: str, cores: int) -> dict[str, object] | None:
+    """What the Windows probe printed, as the few numbers worth sending."""
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+
+    def rows(key: str) -> list[dict]:
+        value = data.get(key)
+        return [item for item in (value if isinstance(value, list) else [value]) if isinstance(item, dict)]
+
+    def number(value: object) -> float | None:
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+    # One line per process instance ("ffmpeg", "ffmpeg#1"...), 100 = one whole thread.
+    usage: dict[str, float] = {}
+    for row in rows("p"):
+        name = str(row.get("Name") or "").split("#", 1)[0].strip()
+        percent = number(row.get("PercentProcessorTime"))
+        if not name or percent is None or name.lower() in {"_total", "idle"}:
+            continue
+        usage[name] = usage.get(name, 0.0) + percent
+    threads = max(1, int(cores or 1))
+    top = sorted(usage.items(), key=lambda item: item[1], reverse=True)[:6]
+    report: dict[str, object] = {
+        "cpu_top": [{"name": name[:40], "percent": round(value / threads, 1)} for name, value in top if value > 0],
+    }
+    for row in rows("c")[:1]:
+        report["cpu_speed_percent"] = number(row.get("PercentProcessorPerformance"))
+        report["cpu_frequency_percent"] = number(row.get("PercentofMaximumFrequency"))
+        report["cpu_mhz"] = number(row.get("ProcessorFrequency"))
+    zones = []
+    for row in rows("t")[:4]:
+        kelvin = number(row.get("Temperature"))
+        if kelvin is None or kelvin <= 0:
+            continue
+        zones.append({
+            "zone": str(row.get("Name") or "")[-24:],
+            "celsius": round(kelvin - 273.15, 1),
+            # 100 = free to run; below that Windows is holding the processor back to cool it.
+            "passive_limit": number(row.get("PercentPassiveLimit")),
+        })
+    if zones:
+        report["thermal"] = zones
+    return report
+
+
+def windows_probe(cores: int, runner: Callable = subprocess.run) -> dict[str, object] | None:
+    """Ask Windows (one short, low-priority PowerShell) for processes, speed and temperature."""
+    if sys.platform != "win32":
+        return None
+    try:
+        completed = runner(
+            ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", PROBE_SCRIPT],
+            capture_output=True, text=True, timeout=PROBE_TIMEOUT_SECONDS,
+            creationflags=0x08000000 | 0x00004000,   # no window, below-normal priority
+        )
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return parse_probe(completed.stdout or "", cores)
 
 
 def _windows_cpu_times() -> tuple[float, float] | None:
@@ -117,6 +196,37 @@ def memory_status() -> tuple[float, float] | None:
     except Exception:
         return None
     return None
+
+
+def power_status() -> dict[str, object] | None:
+    """Whether the computer runs on its battery (a notebook slows itself down there)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+
+        class PowerStatus(ctypes.Structure):
+            _fields_ = [
+                ("ACLineStatus", ctypes.c_ubyte), ("BatteryFlag", ctypes.c_ubyte), ("BatteryLifePercent", ctypes.c_ubyte),
+                ("SystemStatusFlag", ctypes.c_ubyte), ("BatteryLifeTime", ctypes.c_ulong), ("BatteryFullLifeTime", ctypes.c_ulong),
+            ]
+
+        status = PowerStatus()
+        if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(status)):
+            return None
+        return read_power_status(status.ACLineStatus, status.BatteryFlag, status.BatteryLifePercent, status.SystemStatusFlag)
+    except Exception:
+        return None
+
+
+def read_power_status(line: int, battery_flag: int, percent: int, saver: int) -> dict[str, object] | None:
+    if battery_flag & 128 or line not in (0, 1):      # no battery at all (a desktop), or Windows does not know
+        return None
+    return {
+        "on_battery": line == 0,
+        "battery_percent": int(percent) if 0 <= percent <= 100 else None,
+        "battery_saver": bool(saver & 1),
+    }
 
 
 def system_uptime_seconds() -> float | None:
@@ -235,6 +345,10 @@ class HealthMonitor:
         self._recording: dict[str, float] | None = None
         self._recording_segment = ""
         self._last_recording_check = -RECORDING_CHECK_SECONDS
+        self._probe: dict[str, object] | None = None
+        self._probe_at: float | None = None
+        self._last_probe = clock() - PROBE_SECONDS + 20.0     # first one 20 s after start
+        self._probing = False
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -277,6 +391,12 @@ class HealthMonitor:
                 measured = connect_milliseconds(*address)
                 with self._lock:
                     self._link.append(measured)
+        if now - self._last_probe >= PROBE_SECONDS and not self._probing and sys.platform == "win32":
+            self._last_probe = now
+            self._probing = True
+            # On its own thread: the probe takes a second or two and this tick
+            # is also what notices a frozen computer.
+            threading.Thread(target=self._run_probe, name="courtvision-probe", daemon=True).start()
         if now - self._last_recording_check >= RECORDING_CHECK_SECONDS:
             self._last_recording_check = now
             segment = self.latest_segment()
@@ -290,6 +410,17 @@ class HealthMonitor:
                     self._recording_segment = str(segment)
                     if measured_recording is not None:
                         self._recording = measured_recording
+
+    def _run_probe(self) -> None:
+        try:
+            measured = windows_probe(self.cpu_cores)
+            with self._lock:
+                if measured is not None:
+                    self._probe, self._probe_at = measured, self.wall_clock()
+        except Exception:
+            pass
+        finally:
+            self._probing = False
 
     def _measure_cpu(self) -> None:
         current = cpu_times()
@@ -329,5 +460,10 @@ class HealthMonitor:
                 "stall_count": self._stall_count,
                 "stalls": list(self._stalls),
             }
+            if self._probe is not None and self._probe_at is not None and self.wall_clock() - self._probe_at < 3 * PROBE_SECONDS:
+                report.update(self._probe)
         report["power_events"] = read_power_events(self.power_events_path)
+        power = power_status()
+        if power is not None:
+            report["power"] = power
         return report

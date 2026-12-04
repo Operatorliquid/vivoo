@@ -40,6 +40,9 @@ class PosePerson:
     # Arms that look raised but not clearly enough to count (blurry keypoints,
     # a far player): worth a second look in the full-quality recording.
     maybe_raised: bool = False
+    # The 17 body points as (x, y, confidence), 0-1 across the picture: kept
+    # only to build training examples (see ``inference.samples``).
+    keypoints: tuple[tuple[float, float, float], ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -76,12 +79,24 @@ class YoloPoseDetector:
         open_bent_height_ratio: float = 0.0,
         open_bent_spread_ratio: float = 0.0,
         open_high_spread_ratio: float = 0.0,
+        engine_device: str = "auto",
+        inference_threads: int = 0,
     ) -> None:
+        # Where the accelerated engine runs: "auto" (it chooses), "cpu" or "gpu"
+        # (the processor's integrated graphics). ``inference_threads`` caps the
+        # processor threads one inference may use (0 = the engine decides): a
+        # detector that takes every core leaves none for recording and heats
+        # the computer until it slows itself down.
+        self.engine_device = engine_device if engine_device in {"auto", "cpu", "gpu"} else "auto"
+        self.inference_threads = max(0, int(inference_threads))
+        self.engine_device_name: str | None = None      # what it actually runs on, e.g. "CPU" or "GPU.0"
+        self.engine_threads: int | None = None
         self.far_zoom = far_zoom
         self.far_zone = far_zone
         self.near_image_size = near_image_size if near_image_size > 0 else image_size
         self.model_name = model_name
         self.device = device
+        self._predict_device = device
         self.image_size = image_size
         # Set by the runtime: every decoded frame for the live view, the decoded
         # size (None = derived from the model size) and the decoding rate.
@@ -145,16 +160,67 @@ class YoloPoseDetector:
             # per second with identical detections. Anything going wrong (a
             # processor it does not support, a damaged install) falls back to
             # the standard engine, so the detector always starts.
-            try:
-                model = YOLO(str(accelerated), task="pose")
-                self._warm_up(model)
-                self._model, self.engine, self.engine_error = model, "openvino", None
-                return self._model
-            except Exception as error:
-                self.engine_error = str(error)[:200] or error.__class__.__name__
+            # The graphics chip may not be there or may not take the model: the
+            # processor is tried next, and only then the standard engine.
+            failed: str | None = None
+            for choice in dict.fromkeys([self.engine_device, "cpu"] if self.engine_device == "gpu" else [self.engine_device]):
+                try:
+                    model = YOLO(str(accelerated), task="pose")
+                    self._predict_device = {"cpu": "intel:cpu", "gpu": "intel:gpu"}.get(choice, self.device)
+                    self._warm_up(model)
+                    if self._tune_openvino(model, accelerated):
+                        self._warm_up(model)      # proves the re-compiled engine works too
+                    self._model, self.engine, self.engine_error = model, "openvino", failed
+                    return self._model
+                except Exception as error:
+                    failed = str(error)[:200] or error.__class__.__name__
+            self.engine_error = failed
+        self._predict_device = self.device
+        self.engine_device_name, self.engine_threads = None, None
         self._model = YOLO(self.model_name)
         self.engine = "torch"
         return self._model
+
+    def _tune_openvino(self, model: object, folder: Path) -> bool:
+        """Cap the processor threads of the compiled engine and note where it runs.
+
+        Returns True when the engine was compiled again (so it must be warmed up
+        again). Anything unexpected leaves the engine exactly as it was loaded.
+        """
+        tuned = False
+        try:
+            backend = model.predictor.model.backend  # type: ignore[attr-defined]
+            compiled = backend.ov_compiled_model
+            devices = [str(name) for name in compiled.get_property("EXECUTION_DEVICES")]
+            if self.inference_threads > 0 and devices and all(name.startswith("CPU") for name in devices):
+                from functools import partial
+
+                import openvino as ov
+
+                core = ov.Core()
+                xml = folder if folder.is_file() else next(folder.glob("*.xml"))
+                network = core.read_model(model=str(xml), weights=str(xml.with_suffix(".bin")))
+                if network.get_parameters()[0].get_layout().empty:
+                    network.get_parameters()[0].set_layout(ov.Layout("NCHW"))
+                config = dict(backend.compile_model.keywords.get("config") or {})
+                config["INFERENCE_NUM_THREADS"] = int(self.inference_threads)
+                compile_model = partial(core.compile_model, device_name="CPU", config=config)
+                recompiled = compile_model(network)
+                backend.compile_model, backend.ov_compiled_model = compile_model, recompiled
+                backend.input_name = recompiled.input().get_any_name()
+                compiled, tuned = recompiled, True
+                devices = [str(name) for name in compiled.get_property("EXECUTION_DEVICES")]
+            self.engine_device_name = ",".join(devices) or None
+            try:
+                self.engine_threads = int(compiled.get_property("INFERENCE_NUM_THREADS"))
+            except Exception:
+                self.engine_threads = None
+        except Exception as error:
+            if tuned:
+                raise
+            self.engine_device_name = self.engine_device_name or None
+            self.engine_error = f"ajuste del motor: {str(error)[:160] or error.__class__.__name__}"
+        return tuned
 
     def _warm_up(self, model: object) -> None:
         """Run both inference passes once on an empty picture (also proves the engine works)."""
@@ -228,7 +294,7 @@ class YoloPoseDetector:
                 source=image,
                 imgsz=image_size,
                 conf=self.person_confidence,
-                device=self.device,
+                device=self._predict_device,
                 verbose=False,
             )
         if not results:
@@ -468,8 +534,9 @@ class PoseFrameBuilder:
                 center=assessment.center,
                 open_arms=assessment.open_arms,
                 maybe_raised=maybe,
+                keypoints=_normalized(keypoints, frame_width, frame_height),
             )
-            for assessment, maybe in zip(assessments, doubtful)
+            for assessment, maybe, keypoints in zip(assessments, doubtful, keypoint_sets)
             if assessment.center is not None
         )
         raised = [assessment for assessment in assessments if assessment.raised]
@@ -482,6 +549,16 @@ class PoseFrameBuilder:
             inference_ms=inference_ms,
             persons=persons,
         )
+
+
+def _normalized(keypoints: object, width: int, height: int) -> tuple[tuple[float, float, float], ...] | None:
+    try:
+        return tuple(
+            (float(point[0]) / max(width, 1), float(point[1]) / max(height, 1), float(point[2]) if len(point) > 2 else 1.0)
+            for point in keypoints  # type: ignore[union-attr]
+        )
+    except (TypeError, ValueError, IndexError):
+        return None
 
 
 def local_patch_motion(

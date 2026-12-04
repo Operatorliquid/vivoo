@@ -81,6 +81,16 @@ class AgentConfig:
     # than the live hold; 0 means "the same as live".
     second_look_hold_seconds: float = 0.7
     second_look_open_hold_seconds: float = 0.5
+    # How hard the detector may push the computer. A steady 12 frames a second
+    # on three processor threads sees more than a sprint at 15 on every core
+    # that the computer then throttles down to 5.
+    # Engine: 0 = it chooses, 1 = processor, 2 = integrated graphics.
+    pose_detector_fps: int = 15
+    pose_inference_threads: int = 3
+    pose_engine: int = 1
+    # Skeletons (no pictures) of every judged moment are sent as training
+    # examples for the gesture judge.
+    gesture_samples: bool = True
     pose_open_bent_height_ratio: float = 0.35
     pose_open_bent_spread_ratio: float = 1.0
     pose_open_high_spread_ratio: float = 0.8
@@ -237,6 +247,10 @@ def load_config(path: Path) -> AgentConfig:
         second_look_open_hold_seconds=float(
             payload.get("second_look_open_hold_seconds", defaults.second_look_open_hold_seconds)
         ),
+        pose_detector_fps=int(payload.get("pose_detector_fps", defaults.pose_detector_fps)),
+        pose_inference_threads=int(payload.get("pose_inference_threads", defaults.pose_inference_threads)),
+        pose_engine=int(payload.get("pose_engine", defaults.pose_engine)),
+        gesture_samples=bool(payload.get("gesture_samples", defaults.gesture_samples)),
         pose_open_bent_height_ratio=float(
             payload.get("pose_open_bent_height_ratio", defaults.pose_open_bent_height_ratio)
         ),
@@ -275,6 +289,10 @@ DETECTOR_SETTINGS: dict[str, tuple[type, float, float]] = {
     "gesture_second_look": (bool, 0, 1),
     "second_look_hold_seconds": (float, 0.0, 5.0),
     "second_look_open_hold_seconds": (float, 0.0, 5.0),
+    "pose_detector_fps": (int, 5, 25),
+    "pose_inference_threads": (int, 0, 16),
+    "pose_engine": (int, 0, 2),
+    "gesture_samples": (bool, 0, 1),
     "pose_open_bent_height_ratio": (float, 0.1, 1.5),
     "pose_open_bent_spread_ratio": (float, 0.5, 3.0),
     "pose_open_high_spread_ratio": (float, 0.3, 3.0),

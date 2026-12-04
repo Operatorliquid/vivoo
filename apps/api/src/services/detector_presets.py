@@ -62,6 +62,17 @@ _BALANCED: dict[str, Any] = {
     # court) are kept; with 0.7 / 0.7 the mid-court one is lost.
     "second_look_hold_seconds": 0.7,
     "second_look_open_hold_seconds": 0.5,
+    # How hard the detector pushes the club computer (app 0.9.19+). The club PC
+    # ran at 95-100% for whole matches while its detector fell from 15 frames a
+    # second to 5; the same detector does 25 on two small server threads. A
+    # steady 12 on three threads, on the processor (1; 0 = the engine chooses,
+    # 2 = integrated graphics).
+    "pose_detector_fps": 15,
+    "pose_inference_threads": 3,
+    "pose_engine": 1,
+    # The skeleton (no picture) of every doubt and highlight is sent as a
+    # training example for the gesture judge.
+    "gesture_samples": True,
 }
 
 DETECTOR_PRESETS: dict[str, dict[str, Any]] = {
@@ -113,12 +124,15 @@ OVERRIDE_RANGES: dict[str, tuple[float, float]] = {
     "gesture_open_hold_seconds": (0.0, 5.0),
     "second_look_hold_seconds": (0.0, 5.0),
     "second_look_open_hold_seconds": (0.0, 5.0),
+    "pose_detector_fps": (5, 25),
+    "pose_inference_threads": (0, 16),
+    "pose_engine": (0, 2),
     "pose_open_bent_height_ratio": (0.1, 1.5),
     "pose_open_bent_spread_ratio": (0.5, 3.0),
     "pose_open_high_spread_ratio": (0.3, 3.0),
 }
-INTEGER_SETTINGS = {"pose_image_size", "pose_near_image_size"}
-BOOLEAN_SETTINGS = {"pose_far_zoom", "gesture_second_look"}
+INTEGER_SETTINGS = {"pose_image_size", "pose_near_image_size", "pose_detector_fps", "pose_inference_threads", "pose_engine"}
+BOOLEAN_SETTINGS = {"pose_far_zoom", "gesture_second_look", "gesture_samples"}
 
 
 def normalize_preset(value: object) -> str:

@@ -94,6 +94,8 @@ class GestureMonitor:
         # in the recording when one is attached (see ``inference.second_look``).
         self.second_look = None
         self._doubt_engine: GestureEngine | None = None
+        # Training examples (skeletons around each judged moment), when attached.
+        self.samples = None
         self._frame_times: deque[float] = deque(maxlen=60)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -112,8 +114,16 @@ class GestureMonitor:
         """The second look's rules with a clean slate: the live ones, with its own longer holds."""
         return GestureMonitor(None, lambda *_: None, lambda *_: None, **self._second_look_rules)  # type: ignore[arg-type]
 
+    def attach_samples(self, recorder) -> None:
+        """Keep the skeleton around every judged moment as a training example."""
+        self.samples = recorder
+        if self.second_look is not None:
+            self.second_look.on_sample = recorder.on_sample
+
     def attach_second_look(self, second_look) -> None:
         self.second_look = second_look
+        if self.samples is not None:
+            second_look.on_sample = self.samples.on_sample
         self._doubt_engine = GestureEngine(
             DOUBT_HOLD_SECONDS, 0.0, self.release_seconds, 0.0, 0.0,
             self.max_positive_gap_seconds, self.merge_window_seconds, DOUBT_POSITIVE_RATIO,
@@ -126,6 +136,8 @@ class GestureMonitor:
 
     def observe(self, persons, at: float) -> float | None:
         """Feed one analysed frame to the rules; the gesture confidence when one completes."""
+        if self.samples is not None:
+            self.samples.frame(persons, at)
         confidences = [self._engine.update(persons, at)]
         if self._open_engine is not None:
             confidences.append(self._open_engine.update(
@@ -144,11 +156,21 @@ class GestureMonitor:
                 return None  # both rules can complete on the same celebration: one highlight
             if self.second_look is not None:
                 self.second_look.settle(self._time_of_day(at), max(self.merge_window_seconds, COVERED_AFTER_SECONDS))
+            if self.samples is not None:
+                plain = confidences[0] is not None
+                engine = self._engine if plain else self._open_engine
+                self.samples.mark(
+                    "live", at, engine.last_fired_place if engine is not None else None,
+                    rule="plain" if plain and len(fired) == 1 else "open" if not plain else "plain+open",
+                    confidence=round(max(fired), 3), at=round(self._time_of_day(at), 2),
+                )
             return max(fired)
         if doubt and not recent and self.second_look is not None:
             place = self._doubt_engine.last_fired_place  # type: ignore[union-attr]
             if place is not None:
-                self.second_look.request(place[0], place[1], self._time_of_day(at))
+                asked = self.second_look.request(place[0], place[1], self._time_of_day(at))
+                if self.samples is not None and asked is not False:
+                    self.samples.mark("doubt", at, place, at=round(self._time_of_day(at), 2))
         return None
 
     def confirm(self, confidence: float, at: float) -> None:

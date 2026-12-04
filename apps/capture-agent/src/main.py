@@ -50,11 +50,15 @@ def run_self_test(resource_root: Path | None) -> int:
             person_confidence=config.pose_person_confidence,
             keypoint_confidence=config.pose_keypoint_confidence,
             far_zoom=True,
+            engine_device={1: "cpu", 2: "gpu"}.get(config.pose_engine, "auto"),
+            inference_threads=config.pose_inference_threads,
         )
         model = detector._load_model()
         # Which engine the bundle really runs: "openvino" (accelerated) or
-        # "torch" (fallback, with the reason).
+        # "torch" (fallback, with the reason), on what and with how many threads.
         checks["pose_engine"] = detector.engine
+        checks["pose_engine_device"] = detector.engine_device_name
+        checks["pose_engine_threads"] = detector.engine_threads
         if detector.engine_error:
             checks["pose_engine_error"] = detector.engine_error
         frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
@@ -147,9 +151,13 @@ def _self_test_health() -> dict[str, object]:
             time.sleep(0.3)
             monitor.tick()
             report = monitor.snapshot()
+        from runtime.health import windows_probe
+
+        # Who uses the processor, how fast it really runs, how hot it is (Windows only).
+        probe = windows_probe(int(report.get("cpu_cores") or 1))
         return {"health": {key: report.get(key) for key in (
             "cpu_model", "cpu_cores", "cpu_percent", "memory_percent", "memory_gb", "system_uptime_seconds",
-        )}}
+        )}, "health_probe": probe}
     except Exception as error:  # pragma: no cover - reported by packaged smoke
         return {"health_error": str(error)[:200]}
 

@@ -133,3 +133,42 @@ def test_power_events_are_read_from_where_the_desktop_app_says(tmp_path: Path, m
     monkeypatch.setenv("COURTVISION_POWER_EVENTS", str(elsewhere))
     report = monitor(tmp_path / "media", Clock(), Clock()).snapshot()
     assert [item["type"] for item in report["power_events"]] == ["suspend"]
+
+
+def test_the_windows_probe_says_who_uses_the_processor_and_whether_it_is_held_back() -> None:
+    from runtime.health import parse_probe
+
+    printed = json.dumps({
+        "p": [
+            {"Name": "_Total", "PercentProcessorTime": 780}, {"Name": "Idle", "PercentProcessorTime": 20},
+            {"Name": "vivoo-agent", "PercentProcessorTime": 310}, {"Name": "ffmpeg", "PercentProcessorTime": 60},
+            {"Name": "ffmpeg#1", "PercentProcessorTime": 140}, {"Name": "MsMpEng", "PercentProcessorTime": 96},
+            {"Name": "vivoo", "PercentProcessorTime": 40}, {"Name": "svchost#3", "PercentProcessorTime": 0},
+        ],
+        "c": [{"PercentProcessorPerformance": 41, "PercentofMaximumFrequency": 38, "ProcessorFrequency": 990}],
+        "t": [{"Name": "\\\\_TZ.THM0", "Temperature": 368, "PercentPassiveLimit": 55}],
+    })
+    report = parse_probe(printed, cores=8)
+    # shares of the whole computer (8 threads), instances of one program added up
+    assert report["cpu_top"][:3] == [
+        {"name": "vivoo-agent", "percent": 38.8}, {"name": "ffmpeg", "percent": 25.0}, {"name": "MsMpEng", "percent": 12.0},
+    ]
+    assert all(row["name"] not in {"_Total", "Idle", "svchost"} for row in report["cpu_top"])
+    assert report["cpu_speed_percent"] == 41 and report["cpu_mhz"] == 990
+    assert report["thermal"] == [{"zone": "\\\\_TZ.THM0", "celsius": round(368 - 273.15, 1), "passive_limit": 55}]
+
+    # a single process or zone comes as an object, not a list; no thermal zone on many desktops
+    assert parse_probe(json.dumps({"p": {"Name": "a", "PercentProcessorTime": 80}, "c": [], "t": None}), 4) == {
+        "cpu_top": [{"name": "a", "percent": 20.0}],
+    }
+    assert parse_probe("", 8) is None and parse_probe("not json", 8) is None
+
+
+def test_a_notebook_says_when_it_runs_on_battery() -> None:
+    from runtime.health import read_power_status
+
+    assert read_power_status(0, 1, 63, 0) == {"on_battery": True, "battery_percent": 63, "battery_saver": False}
+    assert read_power_status(1, 8, 100, 0) == {"on_battery": False, "battery_percent": 100, "battery_saver": False}
+    assert read_power_status(0, 4, 12, 1) == {"on_battery": True, "battery_percent": 12, "battery_saver": True}
+    assert read_power_status(1, 128, 255, 0) is None      # a desktop computer: no battery
+    assert read_power_status(255, 255, 255, 0) is None    # unknown

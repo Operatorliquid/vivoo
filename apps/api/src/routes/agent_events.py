@@ -14,6 +14,8 @@ from domain.schemas import (
     ResumableUploadResponse,
 )
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from pydantic import BaseModel, Field
+from services.gesture_samples import MAX_SAMPLES_PER_REQUEST, gesture_samples
 from services.media_storage import media_storage
 from services.store import store
 
@@ -39,6 +41,19 @@ def heartbeat(payload: HeartbeatRequest, agent: dict[str, str] = Depends(get_cur
         payload.diagnostics,
         payload.health,
     )
+
+
+class GestureSamplesRequest(BaseModel):
+    device_id: str = Field(min_length=1, max_length=120)
+    samples: list[dict] = Field(min_length=1, max_length=MAX_SAMPLES_PER_REQUEST)
+
+
+@router.post("/gesture-samples", status_code=204)
+def receive_gesture_samples(payload: GestureSamplesRequest, agent: dict[str, str] = Depends(get_current_agent)):
+    """Skeletons (no pictures) of the moments the detector had to judge: training examples."""
+    if agent["camera_id"] and agent["camera_id"] != payload.device_id:
+        raise HTTPException(status_code=403, detail="El agente no está vinculado a esta cámara")
+    gesture_samples.append(agent["camera_id"] or payload.device_id, payload.samples)
 
 
 @router.get("/cameras/{camera_id}/config", response_model=AgentCameraConfig)

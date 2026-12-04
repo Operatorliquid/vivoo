@@ -20,8 +20,11 @@ from dataclasses import dataclass
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import threading
 import time
+
+from inference.samples import flat_keypoints
 
 # Seconds of recording examined around the moment of doubt.
 BEFORE_SECONDS = 2.2
@@ -37,6 +40,8 @@ PENDING = 3
 # How far from the doubted spot a player may be, as a share of the square
 # (the square is three body heights wide, so about one body height).
 NEARBY = 0.33
+# After a confirmation the example keeps this much more of the movement.
+SAMPLE_AFTER_SECONDS = 1.5
 
 
 @dataclass(frozen=True)
@@ -130,6 +135,9 @@ class SecondLook:
         self.last_seconds = 0.0
         self.last_error = ""
         self.confirmed_at: deque[str] = deque(maxlen=6)   # gesture moments it turned into highlights
+        # Training examples: what the second look saw of the doubted player, and its verdict.
+        self.on_sample: Callable[[dict[str, object]], None] | None = None
+        self._look_frames: list[dict[str, object]] = []
 
     # -- called by the live detector ------------------------------------------------
 
@@ -261,9 +269,20 @@ class SecondLook:
             (doubt.center[1] * size[1] - top) / side,
         )
         try:
-            return self._judge(build_command(list_path, offset, frames, side, left, top), side, step, target)
+            confidence = self._judge(build_command(list_path, offset, frames, side, left, top), side, step, target)
         finally:
             list_path.unlink(missing_ok=True)
+        if self.on_sample is not None and self._look_frames:
+            try:
+                self.on_sample({
+                    "kind": "look", "verdict": "confirmed" if confidence is not None else "rejected",
+                    "confidence": round(confidence, 3) if confidence is not None else None,
+                    "at": round(doubt.at, 2), "center": [round(doubt.center[0], 4), round(doubt.center[1], 4)],
+                    "body": round(doubt.body_height_ratio, 4), "frames": self._look_frames,
+                })
+            except Exception:   # examples must never disturb the second look
+                pass
+        return confidence
 
     def _judge(
         self, command: list[str], side: int, step: float, target: tuple[float, float] = (0.5, 0.5),
@@ -276,11 +295,18 @@ class SecondLook:
         model = detector._load_model()  # type: ignore[attr-defined]
         builder = detector.new_builder()  # type: ignore[attr-defined]
         rules = self.new_rules()
-        process = self.popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        # Its clip is cut by the gesture's own time, so the second look is in no
+        # hurry: decoding 4K runs below everything else on the computer.
+        low_priority = {"creationflags": 0x08000000 | 0x00004000} if sys.platform == "win32" else {}
+        process = self.popen(
+            command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, **low_priority,
+        )
         history: deque[tuple[float, object]] = deque()
         frame_bytes = side * side * 3
         best: float | None = None
         index = 0
+        self._look_frames = []
+        confirmed_at: float | None = None
         try:
             while not self._stop.is_set():
                 chunk = bytearray()
@@ -304,10 +330,26 @@ class SecondLook:
                     if person.center is not None
                     and abs(person.center[0] - target[0]) <= NEARBY and abs(person.center[1] - target[1]) <= NEARBY
                 ]
+                nearest = min(
+                    persons, default=None,
+                    key=lambda person: max(abs(person.center[0] - target[0]), abs(person.center[1] - target[1])),
+                )
+                self._look_frames.append({
+                    "t": round(at - BEFORE_SECONDS, 3),
+                    "k": flat_keypoints(nearest) if nearest is not None else None,
+                })
+                if confirmed_at is not None:
+                    # Already decided: only the example is being completed, with
+                    # how the arms came down (a second and a half is enough).
+                    if at - confirmed_at >= SAMPLE_AFTER_SECONDS:
+                        break
+                    continue
                 confidence = rules.observe(persons, at)  # type: ignore[attr-defined]
                 if confidence is not None:
                     best = confidence if best is None else max(best, confidence)
-                    break
+                    if self.on_sample is None:
+                        break
+                    confirmed_at = at
         finally:
             if process.poll() is None:
                 process.kill()
