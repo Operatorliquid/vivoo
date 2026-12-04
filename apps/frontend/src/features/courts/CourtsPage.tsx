@@ -43,7 +43,7 @@ export function CourtsPage({ console: data }: { console: OwnerConsole }) {
     { value: 'all' as Filter, label: 'Todas', count: fields.length },
     { value: 'live' as Filter, label: 'Capturando', count: counts.live, disabled: counts.live === 0 },
     { value: 'ready' as Filter, label: 'Listas', count: counts.ready, disabled: counts.ready === 0 },
-    { value: 'offline' as Filter, label: 'Sin señal', count: counts.offline, disabled: counts.offline === 0 },
+    { value: 'offline' as Filter, label: 'Sin conexión', count: counts.offline, disabled: counts.offline === 0 },
     ...(counts.idle > 0 ? [{ value: 'idle' as Filter, label: 'Fuera de servicio', count: counts.idle }] : []),
   ];
 

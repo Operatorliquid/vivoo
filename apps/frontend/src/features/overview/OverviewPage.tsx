@@ -45,7 +45,7 @@ export function OverviewPage({ console: data }: { console: OwnerConsole }) {
           footer={
             <span className="stat__breakdown">
               {counts.ready > 0 ? <i className="is-ready">{counts.ready} {counts.ready === 1 ? 'lista' : 'listas'}</i> : null}
-              {counts.offline > 0 ? <i className="is-offline">{counts.offline} sin señal</i> : null}
+              {counts.offline > 0 ? <i className="is-offline">{counts.offline} sin conexión</i> : null}
               {counts.idle > 0 ? <i className="is-idle">{counts.idle} fuera de servicio</i> : null}
               {counts.ready + counts.offline + counts.idle === 0 ? <i className="is-live">Todas operativas</i> : null}
             </span>

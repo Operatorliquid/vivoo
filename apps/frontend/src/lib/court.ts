@@ -21,7 +21,7 @@ export function courtStateLabel(field: OwnerField): string {
   if (state === 'offline') {
     if (!field.camera) return 'Sin cámara';
     // The club computer stopped reporting: the camera itself may be fine.
-    if (field.camera_offline_reason === 'computer') return 'La computadora del club no responde';
+    if (field.camera_offline_reason === 'computer') return 'La PC no responde';
     if (field.camera_offline_reason === 'starting') return 'Preparando la cámara';
     return 'Cámara sin señal';
   }

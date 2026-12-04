@@ -5,7 +5,7 @@ import type { OwnerField } from '../lib/api';
 const ORDER: Array<{ state: CaptureState; label: string }> = [
   { state: 'live', label: 'Capturando' },
   { state: 'ready', label: 'Listas' },
-  { state: 'offline', label: 'Sin señal' },
+  { state: 'offline', label: 'Sin conexión' },
   { state: 'idle', label: 'Fuera de servicio' },
 ];
 

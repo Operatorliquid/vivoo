@@ -9,7 +9,7 @@ const field = (changes: Partial<OwnerField>) => ({
 describe('court state words', () => {
   it('says the computer does not answer when the club PC went quiet', () => {
     const silent = field({ camera_offline_reason: 'computer' });
-    expect(courtStateLabel(silent)).toBe('La computadora del club no responde');
+    expect(courtStateLabel(silent)).toBe('La PC no responde');
     expect(courtStateReason(silent)).toContain('apagada, reiniciándose o sin internet');
   });
 
