@@ -91,3 +91,33 @@ def test_runtime_applies_detector_settings_sent_by_the_cloud(tmp_path: Path) -> 
     rebuilt = runtime.gesture_monitor
     runtime.sync_cloud_config()  # unchanged settings never restart the detector
     assert runtime.gesture_monitor is rebuilt
+
+
+def test_new_rules_stay_off_until_the_platform_turns_them_on(tmp_path: Path) -> None:
+    path = tmp_path / "agent.json"
+    config = AgentConfig(storage_dir=str(tmp_path / "media"), camera=CameraConfig(camera_id="cam-1", host="10.0.0.5"))
+    save_config(path, config)
+    runtime = LocalAgentRuntime(path, config)
+    assert config.gesture_open_hold_seconds == 0.0 and config.gesture_second_look is False
+    assert runtime.gesture_monitor._open_engine is None and runtime.gesture_monitor.second_look is None
+
+    assert apply_detector_settings(config, {
+        "gesture_open_hold_seconds": 0.35, "pose_open_bent_height_ratio": 0.35,
+        "pose_open_bent_spread_ratio": 1.0, "pose_open_high_spread_ratio": 0.8, "gesture_second_look": True,
+    }) is True
+    runtime._restart_gesture_monitor()
+    monitor = runtime.gesture_monitor
+    assert monitor.open_hold_seconds == 0.35 and monitor._open_engine is not None
+    assert monitor.second_look is not None and monitor._doubt_engine is not None
+    assert monitor.detector.new_builder().open_bent_spread_ratio == 1.0
+    assert "second_look" in runtime._health_report()
+    save_config(path, config)
+    assert load_config(path).gesture_second_look is True and load_config(path).gesture_open_hold_seconds == 0.35
+
+    # A rotated picture does not match the recording: no second look there.
+    config.pose_rotation_degrees = 90
+    runtime._restart_gesture_monitor()
+    assert runtime.gesture_monitor.second_look is None
+    # And the platform can turn both off again.
+    assert apply_detector_settings(config, {"gesture_second_look": False, "gesture_open_hold_seconds": 0.0}) is True
+    assert apply_detector_settings(config, {"gesture_second_look": "yes"}) is False

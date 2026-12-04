@@ -47,6 +47,13 @@ _BALANCED: dict[str, Any] = {
     "pose_open_bent_height_ratio": 0.35,
     "pose_open_bent_spread_ratio": 1.0,
     "pose_open_high_spread_ratio": 0.8,
+    # Second look (app 0.9.17+): when the live detector doubts (arms that look
+    # raised but unclear, typically a far player on the light stream), the
+    # last seconds of the full-quality recording on the club PC are examined
+    # around that player with these same rules. Measured: a far gesture the
+    # light stream lost was confirmed with 0.98 confidence; the 60 doubts of an
+    # 87-minute match produced no highlight.
+    "gesture_second_look": True,
 }
 
 DETECTOR_PRESETS: dict[str, dict[str, Any]] = {
@@ -62,6 +69,7 @@ DETECTOR_PRESETS: dict[str, dict[str, Any]] = {
         "pose_min_wrist_height_ratio": 0.65,
         "gesture_hold_seconds": 1.0,
         "gesture_open_hold_seconds": 0.0,   # the plain rule only
+        "gesture_second_look": False,
     },
     # Never miss a gesture: shorter hold and lower confidence.
     "sensitive": {
@@ -100,6 +108,7 @@ OVERRIDE_RANGES: dict[str, tuple[float, float]] = {
     "pose_open_high_spread_ratio": (0.3, 3.0),
 }
 INTEGER_SETTINGS = {"pose_image_size", "pose_near_image_size"}
+BOOLEAN_SETTINGS = {"pose_far_zoom", "gesture_second_look"}
 
 
 def normalize_preset(value: object) -> str:
@@ -114,9 +123,9 @@ def validate_overrides(overrides: object) -> dict[str, Any]:
         raise ValueError("Los ajustes del detector deben ser un objeto")
     clean: dict[str, Any] = {}
     for key, value in overrides.items():
-        if key == "pose_far_zoom":
+        if key in BOOLEAN_SETTINGS:
             if not isinstance(value, bool):
-                raise ValueError("pose_far_zoom debe ser verdadero o falso")
+                raise ValueError(f"{key} debe ser verdadero o falso")
             clean[key] = value
             continue
         if key not in OVERRIDE_RANGES:

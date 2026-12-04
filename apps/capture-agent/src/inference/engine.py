@@ -86,6 +86,8 @@ class GestureEngine:
         # reported: reviewing them against a match tells whether the rule is
         # losing real gestures.
         self.near_misses: deque[dict[str, object]] = deque(maxlen=20)
+        # Place (centre, body height) of the run that last completed.
+        self.last_fired_place: tuple[tuple[float, float], float] | None = None
 
     def _near_miss(self, run: _Run) -> None:
         seconds = run.last_seen_at - run.started_at
@@ -189,6 +191,7 @@ class GestureEngine:
             if run.positives < self.minimum_positive_ratio * run.frames:
                 continue
             run.fired = True
+            self.last_fired_place = (run.center, run.radius / 0.7)
             triggered.append(float(median(run.confidences)))
 
         if not triggered:

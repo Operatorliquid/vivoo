@@ -80,6 +80,7 @@ export type AgentHealth = {
   stall_count?: number;
   stalls?: { at: string; seconds: number }[];
   near_miss_count?: number;
+  second_look?: { requested: number; examined: number; confirmed: number; last_seconds?: number } | null;
 };
 export type AdminCustomer = {
   id: string;

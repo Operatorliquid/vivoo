@@ -37,6 +37,9 @@ class PosePerson:
     center: tuple[float, float] | None = None
     # Arms wide open in a V (see ``assess_arms_up``): judged by its own, shorter hold.
     open_arms: bool = False
+    # Arms that look raised but not clearly enough to count (blurry keypoints,
+    # a far player): worth a second look in the full-quality recording.
+    maybe_raised: bool = False
 
 
 @dataclass(frozen=True)
@@ -94,6 +97,8 @@ class YoloPoseDetector:
         self.min_person_height_ratio = min_person_height_ratio
         self.min_wrist_spread_ratio = min_wrist_spread_ratio
         self._model = None
+        # The live detector and the second look share the model: one at a time.
+        self._predict_lock = threading.Lock()
         # "openvino" when the accelerated copy of the model is in use, "torch"
         # otherwise; ``engine_error`` keeps why the accelerated one was skipped.
         self.engine = "torch"
@@ -109,6 +114,20 @@ class YoloPoseDetector:
             open_bent_height_ratio=open_bent_height_ratio,
             open_bent_spread_ratio=open_bent_spread_ratio,
             open_high_spread_ratio=open_high_spread_ratio,
+        )
+
+    def new_builder(self) -> "PoseFrameBuilder":
+        """Same thresholds as the live detector, for a cut-out of the picture (no court zone)."""
+        live = self._builder
+        return PoseFrameBuilder(
+            live.keypoint_confidence, (0.0, 0.0, 1.0, 1.0), live.min_person_height_ratio,
+            live.min_wrist_spread_ratio,
+            shoulder_confidence_factor=live.shoulder_confidence_factor,
+            max_arm_asymmetry_ratio=live.max_arm_asymmetry_ratio,
+            min_wrist_height_ratio=live.min_wrist_height_ratio,
+            open_bent_height_ratio=live.open_bent_height_ratio,
+            open_bent_spread_ratio=live.open_bent_spread_ratio,
+            open_high_spread_ratio=live.open_high_spread_ratio,
         )
 
     def _load_model(self):
@@ -204,13 +223,14 @@ class YoloPoseDetector:
         return merge_detections(people, zoomed, band)
 
     def _predict(self, model: object, image: object, offset_x: int, offset_y: int, image_size: int) -> list[RawPerson]:
-        results = model.predict(
-            source=image,
-            imgsz=image_size,
-            conf=self.person_confidence,
-            device=self.device,
-            verbose=False,
-        )
+        with self._predict_lock:
+            results = model.predict(
+                source=image,
+                imgsz=image_size,
+                conf=self.person_confidence,
+                device=self.device,
+                verbose=False,
+            )
         if not results:
             return []
         result = results[0]
@@ -354,6 +374,10 @@ def merge_detections(
     return merged
 
 
+DOUBT_CONFIDENCE_FACTOR = 0.4
+DOUBT_ASYMMETRY_RATIO = 0.6
+
+
 class PoseFrameBuilder:
     """Pure post-processing: raw keypoints of one frame -> tracked, assessed people."""
 
@@ -410,6 +434,22 @@ class PoseFrameBuilder:
             )
             for person in keypoint_sets
         ]
+        # The same pose judged leniently: keypoints at 40% of the usual
+        # confidence, arms at any height. It never makes a highlight; it only
+        # says where a second look is worth it.
+        doubtful = [
+            assessment.raised or assessment.open_arms or assess_arms_up(
+                person,
+                self.keypoint_confidence * DOUBT_CONFIDENCE_FACTOR,
+                frame_size=(frame_width, frame_height),
+                roi=self.roi,
+                min_person_height_ratio=self.min_person_height_ratio * 0.66,
+                min_wrist_spread_ratio=self.min_wrist_spread_ratio,
+                shoulder_confidence_factor=self.shoulder_confidence_factor,
+                max_arm_asymmetry_ratio=DOUBT_ASYMMETRY_RATIO,
+            ).raised
+            for person, assessment in zip(keypoint_sets, assessments)
+        ]
         persons = tuple(
             PosePerson(
                 raised=assessment.raised,
@@ -427,8 +467,9 @@ class PoseFrameBuilder:
                 ),
                 center=assessment.center,
                 open_arms=assessment.open_arms,
+                maybe_raised=maybe,
             )
-            for assessment in assessments
+            for assessment, maybe in zip(assessments, doubtful)
             if assessment.center is not None
         )
         raised = [assessment for assessment in assessments if assessment.raised]

@@ -73,6 +73,9 @@ class AgentConfig:
     # Second rule, for arms wide open in a V: a shorter hold, and the arms may
     # be bent. Off (0) unless the platform turns it on for the camera.
     gesture_open_hold_seconds: float = 0.0
+    # Doubtful gestures are judged again in the full-quality recording. Off
+    # unless the platform turns it on for the camera.
+    gesture_second_look: bool = False
     pose_open_bent_height_ratio: float = 0.35
     pose_open_bent_spread_ratio: float = 1.0
     pose_open_high_spread_ratio: float = 0.8
@@ -224,6 +227,7 @@ def load_config(path: Path) -> AgentConfig:
         gesture_open_hold_seconds=float(
             payload.get("gesture_open_hold_seconds", defaults.gesture_open_hold_seconds)
         ),
+        gesture_second_look=bool(payload.get("gesture_second_look", defaults.gesture_second_look)),
         pose_open_bent_height_ratio=float(
             payload.get("pose_open_bent_height_ratio", defaults.pose_open_bent_height_ratio)
         ),
@@ -259,6 +263,7 @@ DETECTOR_SETTINGS: dict[str, tuple[type, float, float]] = {
     "gesture_merge_window_seconds": (float, 0.0, 60.0),
     # 0 turns the open-arms rule off; it can never be shorter than 0.25 s.
     "gesture_open_hold_seconds": (float, 0.0, 5.0),
+    "gesture_second_look": (bool, 0, 1),
     "pose_open_bent_height_ratio": (float, 0.1, 1.5),
     "pose_open_bent_spread_ratio": (float, 0.5, 3.0),
     "pose_open_high_spread_ratio": (float, 0.3, 3.0),

@@ -61,6 +61,7 @@ export function healthSummary(version: string | null | undefined, health: AgentH
       : 'señal pareja');
   }
   parts.push(health.stall_count ? `suspendida ${health.stall_count} ${health.stall_count === 1 ? 'vez' : 'veces'}` : 'sin suspensiones');
+  if (health.second_look?.examined) parts.push(`segunda mirada: ${health.second_look.confirmed} de ${health.second_look.examined} dudas confirmadas`);
   return parts.join(' · ');
 }
 

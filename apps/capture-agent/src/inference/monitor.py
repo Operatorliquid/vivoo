@@ -11,6 +11,12 @@ from inference.engine import GestureEngine
 from inference.yolo_pose import PoseDetectorUnavailable, YoloPoseDetector
 
 
+# A doubt: arms that look raised at one place in half of the frames of a
+# quarter of a second. Loose on purpose; the second look decides.
+DOUBT_HOLD_SECONDS = 0.25
+DOUBT_POSITIVE_RATIO = 0.5
+
+
 class GestureMonitor:
     def __init__(
         self,
@@ -64,6 +70,17 @@ class GestureMonitor:
             minimum_positive_ratio,
         ) if self.open_hold_seconds else None
         self._last_gesture_at: float | None = None
+        self._gesture_lock = threading.Lock()
+        self._rules = dict(
+            hold_seconds=hold_seconds, cooldown_seconds=cooldown_seconds, release_seconds=release_seconds,
+            minimum_wrist_lift_ratio=minimum_wrist_lift_ratio, minimum_local_motion=minimum_local_motion,
+            max_positive_gap_seconds=max_positive_gap_seconds, merge_window_seconds=merge_window_seconds,
+            minimum_positive_ratio=minimum_positive_ratio, open_hold_seconds=open_hold_seconds,
+        )
+        # Doubts (arms that look raised, unclear or brief) go to a second look
+        # in the recording when one is attached (see ``inference.second_look``).
+        self.second_look = None
+        self._doubt_engine: GestureEngine | None = None
         self._frame_times: deque[float] = deque(maxlen=60)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -78,6 +95,22 @@ class GestureMonitor:
         self._last_status = value
         self.on_status(status, detail)
 
+    def fresh_rules(self) -> "GestureMonitor":
+        """The same rules with a clean slate (the second look judges with them)."""
+        return GestureMonitor(None, lambda *_: None, lambda *_: None, **self._rules)  # type: ignore[arg-type]
+
+    def attach_second_look(self, second_look) -> None:
+        self.second_look = second_look
+        self._doubt_engine = GestureEngine(
+            DOUBT_HOLD_SECONDS, 0.0, self.release_seconds, 0.0, 0.0,
+            self.max_positive_gap_seconds, self.merge_window_seconds, DOUBT_POSITIVE_RATIO,
+        )
+
+    @staticmethod
+    def _time_of_day(at: float) -> float:
+        """Steady-clock moment as ``time.time()``."""
+        return time.time() - max(0.0, time.monotonic() - at)
+
     def observe(self, persons, at: float) -> float | None:
         """Feed one analysed frame to the rules; the gesture confidence when one completes."""
         confidences = [self._engine.update(persons, at)]
@@ -85,14 +118,34 @@ class GestureMonitor:
             confidences.append(self._open_engine.update(
                 [replace(person, raised=person.open_arms) for person in persons], at,
             ))
+        doubt = self._doubt_engine is not None and self._doubt_engine.update(
+            [replace(person, raised=person.maybe_raised) for person in persons], at,
+        ) is not None
         fired = [value for value in confidences if value is not None]
-        if not fired:
-            return None
-        # Both rules can complete on the same celebration: one highlight.
-        if self._last_gesture_at is not None and at - self._last_gesture_at < self.merge_window_seconds:
-            return None
-        self._last_gesture_at = at
-        return max(fired)
+        with self._gesture_lock:
+            recent = self._last_gesture_at is not None and abs(at - self._last_gesture_at) < self.merge_window_seconds
+            if fired and not recent:
+                self._last_gesture_at = at
+        if fired:
+            if recent:
+                return None  # both rules can complete on the same celebration: one highlight
+            if self.second_look is not None:
+                self.second_look.settle(self._time_of_day(at), self.merge_window_seconds)
+            return max(fired)
+        if doubt and not recent and self.second_look is not None:
+            place = self._doubt_engine.last_fired_place  # type: ignore[union-attr]
+            if place is not None:
+                self.second_look.request(place[0], place[1], self._time_of_day(at))
+        return None
+
+    def confirm(self, confidence: float, at: float) -> None:
+        """The second look found a real gesture at ``at`` (``time.time()``)."""
+        steady = time.monotonic() - max(0.0, time.time() - at)
+        with self._gesture_lock:
+            if self._last_gesture_at is not None and abs(steady - self._last_gesture_at) < self.merge_window_seconds:
+                return  # the live rules made that highlight meanwhile
+            self._last_gesture_at = max(steady, self._last_gesture_at or steady)
+        self.on_gesture(confidence, datetime.fromtimestamp(at, timezone.utc))
 
     def take_near_misses(self) -> list[dict[str, object]]:
         """Raised arms that did not become a highlight since the last call."""
@@ -131,6 +184,10 @@ class GestureMonitor:
         if self._open_engine is not None:
             self._open_engine.reset()
         self._last_gesture_at = None
+        if self._doubt_engine is not None:
+            self._doubt_engine.reset()
+        if self.second_look is not None:
+            self.second_look.start()
         self._frame_times.clear()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="courtvision-pose", daemon=True)
@@ -138,6 +195,8 @@ class GestureMonitor:
 
     def stop(self) -> None:
         self._stop.set()
+        if self.second_look is not None:
+            self.second_look.stop()
         thread = self._thread
         if thread and thread.is_alive() and thread is not threading.current_thread():
             thread.join(timeout=1.5)

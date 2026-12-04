@@ -15,6 +15,7 @@ from client.api_client import AgentApiClient, AgentApiError
 from config import DETECTOR_SETTINGS, AgentConfig, apply_detector_settings, normalize_roi, save_config
 from inference.events import NormalizedCaptureEvent, gesture_event, manual_event
 from inference.monitor import GestureMonitor
+from inference.second_look import SecondLook
 from inference.yolo_pose import YoloPoseDetector
 from local.live_frames import LiveFrames
 from local.outbox import EventOutbox
@@ -90,6 +91,9 @@ class LocalAgentRuntime:
         feed = getattr(self.gesture_monitor.detector, "feed", None)
         if feed is not None and self.gesture_monitor.running:
             report["detector_feed"] = feed.take_stats()
+        second_look = getattr(self.gesture_monitor, "second_look", None)
+        if second_look is not None:
+            report["second_look"] = second_look.stats()
         fresh = self.gesture_monitor.take_near_misses()
         self._near_miss_count += len(fresh)
         self._near_misses = (self._near_misses + fresh)[-8:]
@@ -135,6 +139,17 @@ class LocalAgentRuntime:
         )
         # The live view during a match is fed by the frames the detector decodes.
         monitor.detector.frame_tap = self.live_frames.publish
+        if self.config.gesture_second_look and self.config.pose_rotation_degrees == 0:
+            detector = monitor.detector
+
+            def camera_fps() -> float:
+                feed = getattr(detector, "feed", None)
+                return 1.0 / feed.interval if feed is not None and feed.interval > 0 else 25.0
+
+            monitor.attach_second_look(SecondLook(
+                detector, self.recorder.segment_files, monitor.fresh_rules, monitor.confirm,
+                segment_seconds=float(self.recorder.SEGMENT_SECONDS), camera_fps=camera_fps,
+            ))
         return monitor
 
     def safe_status(self) -> dict[str, object]:

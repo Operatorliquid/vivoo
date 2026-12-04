@@ -93,3 +93,25 @@ def test_detector_settings_survive_persistence_and_ignore_corrupt_values() -> No
     assert detector_settings({"detector_preset": "unknown", "detector_overrides": {"gesture_hold_seconds": 99}}) == {
         **DETECTOR_PRESETS["balanced"], "pose_far_zone": None,
     }
+
+
+def test_open_arms_rule_and_second_look_are_switched_from_the_platform() -> None:
+    assert DETECTOR_PRESETS["balanced"]["gesture_open_hold_seconds"] == 0.35
+    assert DETECTOR_PRESETS["balanced"]["gesture_second_look"] is True
+    assert DETECTOR_PRESETS["strict"]["gesture_open_hold_seconds"] == 0.0
+    assert DETECTOR_PRESETS["strict"]["gesture_second_look"] is False
+    admin = _admin()
+    club = _club(admin)
+    path = f"/admin/customers/{club['customer_id']}/cameras/{club['camera_id']}/detector"
+    config = f"/agent/cameras/{club['camera_id']}/config"
+    detector = client.get(config, headers=club["agent"]).json()["detector"]
+    assert detector["gesture_second_look"] is True and detector["pose_open_bent_spread_ratio"] == 1.0
+    # Both can be turned off for one camera without touching anything else.
+    off = client.patch(
+        path, json={"overrides": {"gesture_second_look": False, "gesture_open_hold_seconds": 0.0}}, headers=admin,
+    )
+    assert off.status_code == 200
+    detector = client.get(config, headers=club["agent"]).json()["detector"]
+    assert detector["gesture_second_look"] is False and detector["gesture_open_hold_seconds"] == 0.0
+    assert detector["gesture_hold_seconds"] == DETECTOR_PRESETS["balanced"]["gesture_hold_seconds"]
+    assert client.patch(path, json={"overrides": {"gesture_second_look": 1}}, headers=admin).status_code == 422
