@@ -276,9 +276,11 @@
 .club-branding__preview img { width: 100%; height: 100%; padding: 10px; object-fit: contain; }
 /* The mark as it will sit on a video: a court-coloured tile, mark top right. */
 .club-branding + .club-branding { margin-top: var(--space-3); }
+/* Drawn to scale: the tile is a 16:9 frame and the mark takes the same share of it
+   as on the video (at most 16% of the width and 14% of the height, top right). */
 .club-branding__preview--video {
-  width: 148px;
-  height: 84px;
+  width: 224px;
+  height: 126px;
   border-radius: 12px;
   background: linear-gradient(160deg, #2c62c9 0%, #1d47a3 60%, #183c8c 100%);
   box-shadow: none;
@@ -287,7 +289,7 @@
 }
 .club-branding__preview--video::after { display: none; }
 .club-branding__preview--video:not(.has-image) { place-items: center; }
-.club-branding__preview--video img { width: 34%; height: auto; max-height: 46%; padding: 0; margin: 6px 6px 0 0; object-fit: contain; filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.5)); }
+.club-branding__preview--video img { width: 16%; height: 14%; padding: 0; margin: 2% 2.5% 0 0; object-fit: contain; object-position: right top; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.5)); }
 .club-branding__body { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-4); }
 .club-branding__body b { display: block; font-size: var(--text-body); color: var(--text-primary); }
 .club-branding__body p { margin: 4px 0 0; font-size: var(--text-xs); line-height: 1.5; color: var(--text-muted); }

@@ -348,7 +348,7 @@ function ClubSection({ console: data }: { console: OwnerConsole }) {
           <div className="club-branding__body">
             <div>
               <b>Marca de agua para los videos</b>
-              <p>Se agrega arriba a la derecha de cada highlight nuevo, junto a la de vivoo. El tamaño lo define vivoo, igual para todos. Si la imagen tiene fondo liso, lo quitamos.</p>
+              <p>Se agrega arriba a la derecha de cada highlight nuevo, junto a la de vivoo. El tamaño lo define vivoo, igual para todos; la vista previa está a escala. Si la imagen tiene fondo liso, lo quitamos.</p>
             </div>
             <div className="club-branding__actions">
               <input
