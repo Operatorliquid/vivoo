@@ -15,20 +15,24 @@ from fastapi.responses import FileResponse, RedirectResponse, Response
 _PROCESS_STARTED_AT = time.time()
 
 def _s3_client():
-    """S3 client pinned to SigV4 and the bucket's regional endpoint.
+    """S3 client pinned to SigV4 and to the endpoint the videos live at.
 
-    Presigned URLs then point at https://<bucket>.s3.<region>.amazonaws.com,
-    the origin the gateway's Content-Security-Policy allows for playback.
+    On Amazon, presigned URLs point at https://<bucket>.s3.<region>.amazonaws.com.
+    With ``AWS_S3_ENDPOINT_URL`` (Cloudflare R2 and other S3-compatible stores)
+    they point at that endpoint, bucket in the path. Either way it is the
+    origin the gateway's Content-Security-Policy allows for playback
+    (``S3_MEDIA_ORIGIN``).
     """
     import boto3
 
-    options: dict[str, object] = {"endpoint_url": f"https://s3.{settings.aws_region}.amazonaws.com"}
+    custom = (getattr(settings, "s3_endpoint_url", "") or "").rstrip("/")
+    options: dict[str, object] = {"endpoint_url": custom or f"https://s3.{settings.aws_region}.amazonaws.com"}
     try:
         from botocore.config import Config
     except ImportError:  # pragma: no cover - botocore ships with boto3
         pass
     else:
-        options["config"] = Config(signature_version="s3v4", s3={"addressing_style": "virtual"})
+        options["config"] = Config(signature_version="s3v4", s3={"addressing_style": "path" if custom else "virtual"})
     return boto3.client("s3", region_name=settings.aws_region, **options)
 
 

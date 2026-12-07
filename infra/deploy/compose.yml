@@ -45,6 +45,11 @@ services:
       TRUSTED_HOSTS: ${TRUSTED_HOSTS:-},api,api.internal
       AWS_REGION: ${AWS_REGION:-sa-east-1}
       AWS_S3_MEDIA_BUCKET: ${AWS_S3_MEDIA_BUCKET:-}
+      AWS_S3_ENDPOINT_URL: ${AWS_S3_ENDPOINT_URL:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
       LOCAL_MEDIA_ROOT: /data/media
       PUBLIC_MEDIA_BASE_URL: ${PUBLIC_BASE_URL:?PUBLIC_BASE_URL must be set}/api
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?PUBLIC_BASE_URL must be set}
@@ -156,7 +161,9 @@ services:
     environment:
       SITE_ADDRESS: ${PUBLIC_BASE_URL:?PUBLIC_BASE_URL must be set}
       SERVER_PUBLIC_IP: ${SERVER_PUBLIC_IP:?SERVER_PUBLIC_IP must be set}
-      S3_MEDIA_ORIGIN: https://${AWS_S3_MEDIA_BUCKET:-media.invalid}.s3.${AWS_REGION:-sa-east-1}.amazonaws.com
+      # Where the browser plays videos from. On Amazon it follows from the bucket and
+      # region; with another S3-compatible store set S3_MEDIA_ORIGIN to its endpoint.
+      S3_MEDIA_ORIGIN: ${S3_MEDIA_ORIGIN:-https://${AWS_S3_MEDIA_BUCKET:-media.invalid}.s3.${AWS_REGION:-sa-east-1}.amazonaws.com}
     ports:
       - "80:80"
       - "443:443"
@@ -182,6 +189,11 @@ services:
       LOCAL_MEDIA_ROOT: /data/media
       AWS_REGION: ${AWS_REGION:-sa-east-1}
       AWS_S3_MEDIA_BUCKET: ${AWS_S3_MEDIA_BUCKET:-}
+      AWS_S3_ENDPOINT_URL: ${AWS_S3_ENDPOINT_URL:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
       PUBLIC_MEDIA_BASE_URL: ${PUBLIC_BASE_URL:?PUBLIC_BASE_URL must be set}/api
       # Evolution fetches the protected one-time media URL over the private network.
       EVOLUTION_MEDIA_BASE_URL: http://api.internal:8000
@@ -212,6 +224,11 @@ services:
       BACKUP_LOCAL_RETENTION_DAYS: ${BACKUP_LOCAL_RETENTION_DAYS:-7}
       AWS_REGION: ${AWS_REGION:-sa-east-1}
       AWS_S3_MEDIA_BUCKET: ${AWS_S3_MEDIA_BUCKET:-}
+      AWS_S3_ENDPOINT_URL: ${AWS_S3_ENDPOINT_URL:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
       AWS_S3_BACKUP_BUCKET: ${AWS_S3_BACKUP_BUCKET:-}
       AWS_S3_BACKUP_PREFIX: ${AWS_S3_BACKUP_PREFIX:-backups/vivoo}
     volumes:

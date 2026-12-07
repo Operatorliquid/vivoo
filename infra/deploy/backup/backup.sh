@@ -41,7 +41,11 @@ upload_backup() {
     return 0
   fi
   destination="s3://${backup_bucket}/${AWS_S3_BACKUP_PREFIX:-backups/vivoo}/$(basename "$backup_dir")/"
-  aws s3 cp "$backup_dir/" "$destination" --recursive --only-show-errors
+  if [ -n "${AWS_S3_ENDPOINT_URL:-}" ]; then
+    aws s3 cp "$backup_dir/" "$destination" --recursive --only-show-errors --endpoint-url "$AWS_S3_ENDPOINT_URL"
+  else
+    aws s3 cp "$backup_dir/" "$destination" --recursive --only-show-errors
+  fi
   log "Backup cifrado por la política del bucket y enviado a $destination"
 }
 

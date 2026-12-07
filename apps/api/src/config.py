@@ -9,6 +9,8 @@ class Settings:
     aws_region: str = os.getenv("AWS_REGION", "us-east-1")
     database_url: str = os.getenv("DATABASE_URL", "postgresql://courtvision:courtvision@localhost:5432/courtvision")
     s3_media_bucket: str = os.getenv("AWS_S3_MEDIA_BUCKET", "")
+    # An S3-compatible store outside AWS (Cloudflare R2, Backblaze B2...). Empty = Amazon S3.
+    s3_endpoint_url: str = os.getenv("AWS_S3_ENDPOINT_URL", "").strip().rstrip("/")
     cloudfront_domain: str = os.getenv("AWS_CLOUDFRONT_DISTRIBUTION_DOMAIN", "")
     local_agent_key: str = os.getenv("LOCAL_AGENT_KEY", "courtvision-local-agent")
     local_agent_signing_secret: str = os.getenv("LOCAL_AGENT_SIGNING_SECRET", "courtvision-agent-development-secret")

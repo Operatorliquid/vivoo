@@ -32,6 +32,7 @@ def build_worker() -> HighlightWorker:
             media_root,
             os.getenv("AWS_S3_MEDIA_BUCKET", ""),
             os.getenv("AWS_REGION", "sa-east-1"),
+            os.getenv("AWS_S3_ENDPOINT_URL", ""),
         ),
     )
 

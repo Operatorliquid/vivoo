@@ -227,3 +227,30 @@ def test_thumbnail_is_served_as_a_picture_and_missing_ones_are_a_404(tmp_path, m
     response = storage.thumbnail_response("highlights/one.mp4")
     assert response.media_type == "image/jpeg"
     assert Path(response.path) == picture
+
+
+def _presigned(monkeypatch, endpoint: str, region: str) -> str:
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test-key-id")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test-secret")
+    monkeypatch.setattr(
+        media_storage_module,
+        "settings",
+        SimpleNamespace(
+            local_media_root="/unused", s3_media_bucket="vivoo-media", aws_region=region, s3_endpoint_url=endpoint,
+            presign_ttl_seconds=300, playback_ttl_seconds=21600,
+        ),
+    )
+    return MediaStorage().playback_response("sessions/one/recording/video.mp4", "partido.mp4").headers["location"]
+
+
+def test_videos_outside_amazon_are_signed_for_that_store(monkeypatch) -> None:
+    # Cloudflare R2 (or any S3-compatible store): the link goes to that endpoint with the
+    # bucket in the path, which is the single origin the gateway allows for playback.
+    url = _presigned(monkeypatch, "https://0123456789abcdef.r2.cloudflarestorage.com/", "auto")
+    assert url.startswith("https://0123456789abcdef.r2.cloudflarestorage.com/vivoo-media/sessions/one/recording/video.mp4?")
+    assert "X-Amz-Algorithm=AWS4-HMAC-SHA256" in url and "amazonaws.com" not in url
+
+
+def test_videos_on_amazon_keep_the_bucket_address(monkeypatch) -> None:
+    url = _presigned(monkeypatch, "", "sa-east-1")
+    assert url.startswith("https://vivoo-media.s3.sa-east-1.amazonaws.com/sessions/one/recording/video.mp4?")

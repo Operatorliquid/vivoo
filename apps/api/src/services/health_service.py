@@ -29,8 +29,9 @@ class HealthService:
     def storage(self) -> dict[str, object]:
         if settings.s3_media_bucket:
             try:
-                import boto3
-                boto3.client("s3", region_name=settings.aws_region).head_bucket(Bucket=settings.s3_media_bucket)
+                from services.media_storage import _s3_client
+
+                _s3_client().head_bucket(Bucket=settings.s3_media_bucket)
                 return {"status": "ok", "backend": "s3"}
             except Exception as error:
                 return {"status": "error", "backend": "s3", "detail": type(error).__name__}
