@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Sigue a origin/main: despliega una version nueva solo si sus pruebas automaticas
+# pasaron en GitHub y no hay ningun partido grabando. Si la version nueva no queda
+# sana, vuelve a la anterior. Corre cada 5 minutos (vivoo-auto-deploy.timer).
+set -u
+REPO=/opt/vivoo; ENVF=/opt/vivoo/.env; STATE=/var/lib/vivoo-deploy; LOG=/var/log/vivoo-deploy.log
+COMPOSE="docker compose --env-file $ENVF"
+mkdir -p "$STATE"
+exec 9>"$STATE/lock"; flock -n 9 || exit 0
+log() { echo "$(date -u +%FT%TZ) $*" >> "$LOG"; }
+once() { [ "$(cat "$STATE/last-note" 2>/dev/null)" = "$*" ] || { log "$*"; echo "$*" > "$STATE/last-note"; }; }
+cd "$REPO" || exit 1
+git fetch -q origin main 2>/dev/null || { once "no pude consultar GitHub"; exit 0; }
+LOCAL=$(git rev-parse HEAD); REMOTE=$(git rev-parse origin/main)
+[ "$LOCAL" = "$REMOTE" ] && exit 0
+[ "$(cat "$STATE/failed" 2>/dev/null)" = "$REMOTE" ] && exit 0
+SHORT=$(git rev-parse --short "$REMOTE")
+
+if [ "${VIVOO_DEPLOY_SKIP_CI:-0}" != "1" ]; then
+  CI=$(curl -fsS -m 20 "https://api.github.com/repos/Operatorliquid/vivoo/actions/runs?head_sha=$REMOTE&per_page=30" 2>/dev/null | python3 -c '
+import json, sys
+runs = [r for r in json.load(sys.stdin).get("workflow_runs", []) if r.get("name") == "vivoo CI"]
+print((runs[0].get("conclusion") or runs[0].get("status")) if runs else "sin-corrida")' 2>/dev/null || echo "sin-respuesta")
+  if [ "$CI" != "success" ]; then once "version $SHORT en espera: pruebas automaticas = $CI"; exit 0; fi
+fi
+
+RECORDING=$(cd "$REPO/infra/deploy" && $COMPOSE exec -T api python -c '
+import services.store as S
+print(sum(1 for t in S.store._all_tenants() for f in t.fields if (t._field_view(f).get("recording") or {}).get("status") != "idle"))' 2>/dev/null | tail -1)
+if [ "$RECORDING" != "0" ]; then once "version $SHORT en espera: hay partidos grabando (${RECORDING:-sin respuesta de la API})"; exit 0; fi
+
+release() {
+  cd "$REPO" \
+  && docker run --rm -v "$REPO":/w -w /w -e CI=true node:22-alpine sh -c "corepack enable && pnpm install --frozen-lockfile --store-dir /w/.pnpm-store >/dev/null && pnpm --filter @courtvision/frontend build" >/dev/null 2>&1 \
+  && cd "$REPO/infra/deploy" && $COMPOSE build -q >/dev/null 2>&1 && $COMPOSE up -d >/dev/null 2>&1
+}
+healthy() {
+  for _ in $(seq 1 36); do
+    curl -fsS -m 8 --resolve appvivoo.com:443:127.0.0.1 https://appvivoo.com/health 2>/dev/null | grep -q '"status":"ok","service"' && return 0
+    sleep 5
+  done
+  return 1
+}
+
+log "desplegando $(git rev-parse --short "$LOCAL") -> $SHORT: $(git log -1 --format=%s "$REMOTE" | cut -c1-90)"
+git merge -q --ff-only origin/main 2>/dev/null || { log "el servidor tiene cambios propios; no actualizo"; echo "$REMOTE" > "$STATE/failed"; exit 1; }
+if release && healthy; then
+  log "version $SHORT en produccion y sana"; rm -f "$STATE/last-note"
+else
+  log "la version $SHORT no quedo sana: vuelvo a $(git rev-parse --short "$LOCAL")"
+  echo "$REMOTE" > "$STATE/failed"
+  git reset -q --hard "$LOCAL"
+  if release && healthy; then log "version anterior restaurada y sana"; else log "ATENCION: la version anterior tampoco quedo sana"; fi
+fi

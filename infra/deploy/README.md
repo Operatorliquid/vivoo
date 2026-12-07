@@ -71,3 +71,23 @@ La conexión RTSP se ejecuta en CourtVision Desktop dentro de la red del club. E
 API cloud solo entrega un token vinculado a la cámara, recibe heartbeat/eventos y
 administra el catálogo, QR, videos sincronizados y entregas. No se debe publicar
 el puerto RTSP de la cámara en internet.
+
+## Actualización automática del servidor
+
+`auto-deploy/` contiene el script y las unidades de systemd que mantienen el
+servidor en la última versión de `main`. Cada 5 minutos consulta GitHub y
+despliega una versión nueva sólo cuando sus pruebas automáticas (`vivoo CI`)
+pasaron y no hay ningún partido grabando. Compila el frontend, reconstruye las
+imágenes, levanta los servicios y espera a que `/health` responda sano; si no
+queda sano vuelve a la versión anterior y no reintenta esa misma versión.
+
+```bash
+install -m 755 infra/deploy/auto-deploy/vivoo-auto-deploy /usr/local/bin/
+cp infra/deploy/auto-deploy/vivoo-auto-deploy.{service,timer} /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now vivoo-auto-deploy.timer
+tail -f /var/log/vivoo-deploy.log    # qué desplegó, qué espera y por qué
+```
+
+El servidor instalado supone el repositorio en `/opt/vivoo` y el `.env` en
+`/opt/vivoo/.env`. Para pausar las actualizaciones: `systemctl disable --now
+vivoo-auto-deploy.timer`.

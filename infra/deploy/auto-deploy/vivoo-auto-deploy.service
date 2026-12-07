@@ -1,0 +1,7 @@
+[Unit]
+Description=vivoo: desplegar la version nueva de GitHub
+After=docker.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/vivoo-auto-deploy
+TimeoutStartSec=1800
