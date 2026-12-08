@@ -27,7 +27,7 @@ from runtime.progressive import ProgressiveRecording
 from runtime.replays import LocalReplays
 
 
-AGENT_VERSION = "0.9.19"
+AGENT_VERSION = "0.9.20"
 # Folder mark: the server confirmed it has this whole match.
 UPLOADED_MARK = ".uploaded"
 # The keeper reports when the main cycle has been silent this many heartbeats.
@@ -1025,7 +1025,15 @@ class LocalAgentRuntime:
 
     def _detector_source(self) -> str:
         substream = self.config.detector_substream_url
-        if substream and self._detector_choices.get(self._detector_key()) == "sub":
+        choice = self._detector_choices.get(self._detector_key())
+        preference = int(getattr(self.config, "pose_stream", 1) or 0)
+        if not substream or choice == "main-forced" or preference == 2:
+            return self.config.media_rtsp_url
+        # The light stream is the detector's best input, not a fallback for slow
+        # computers: it is analysed at 15 FPS, the 4K one at 5. A fast computer
+        # that never "fell behind" used to stay on the main stream at 5 FPS,
+        # where a short gesture fits between two analysed frames.
+        if preference == 1 or choice == "sub":
             return substream
         return self.config.media_rtsp_url
 

@@ -12,15 +12,43 @@ def test_substream_path_for_common_cameras() -> None:
     assert substream_path("/stream2") == ""
 
 
-def _runtime(tmp_path: Path, stream_path: str = "/stream1"):
+def _runtime(tmp_path: Path, stream_path: str = "/stream1", pose_stream: int = 0):
+    """``pose_stream=0`` is the behaviour up to 0.9.19: main stream unless the computer falls behind."""
     from runtime.agent import LocalAgentRuntime
 
     config = AgentConfig(
-        agent_token="token", storage_dir=str(tmp_path / "media"),
+        agent_token="token", storage_dir=str(tmp_path / "media"), pose_stream=pose_stream,
         camera=CameraConfig(camera_id="camera-01", host="10.0.0.9", username="vivoo", password="secret",
                             stream_path=stream_path),
     )
     return LocalAgentRuntime(tmp_path / "agent.json", config)
+
+
+def test_the_detector_watches_the_light_stream_from_the_first_match(tmp_path: Path) -> None:
+    # A computer that keeps up never "fell behind", so it used to stay on the 4K
+    # stream at 5 FPS for good. The light stream (15 FPS) is the default now.
+    assert AgentConfig().pose_stream == 1
+    runtime = _runtime(tmp_path, pose_stream=1)
+    assert runtime._detector_source().endswith("/stream2")
+    assert "stream1" in runtime.config.media_rtsp_url            # recording and second look keep the 4K one
+
+
+def test_the_light_stream_is_left_when_it_does_not_answer_or_the_camera_has_none(tmp_path: Path) -> None:
+    runtime = _runtime(tmp_path, pose_stream=1)
+    runtime.gesture_monitor._source = runtime._detector_source()
+    for _ in range(3):
+        runtime._gesture_status("reconnecting", "Reconectando el detector a la cámara")
+    assert runtime._detector_source() == runtime.config.media_rtsp_url
+    assert _runtime(tmp_path, pose_stream=1)._detector_source() == runtime.config.media_rtsp_url     # remembered
+
+    single = _runtime(tmp_path / "single", stream_path="/live", pose_stream=1)                        # no secondary stream
+    assert single._detector_source() == single.config.media_rtsp_url
+
+
+def test_the_platform_can_keep_the_detector_on_the_main_stream(tmp_path: Path) -> None:
+    runtime = _runtime(tmp_path, pose_stream=2)
+    runtime._set_detector_choice("sub")
+    assert runtime._detector_source() == runtime.config.media_rtsp_url
 
 
 def test_slow_detector_moves_to_the_light_stream_and_remembers_it(tmp_path: Path) -> None:

@@ -88,6 +88,11 @@ class AgentConfig:
     pose_detector_fps: int = 15
     pose_inference_threads: int = 3
     pose_engine: int = 1
+    # Which camera stream the live detector watches: 1 = the light secondary one
+    # whenever the camera has it (15 FPS; the 4K recording and the second look
+    # keep the main one), 0 = the main one, moving to the light one only if the
+    # computer falls behind (as up to 0.9.19), 2 = always the main one.
+    pose_stream: int = 1
     # Skeletons (no pictures) of every judged moment are sent as training
     # examples for the gesture judge.
     gesture_samples: bool = True
@@ -250,6 +255,7 @@ def load_config(path: Path) -> AgentConfig:
         pose_detector_fps=int(payload.get("pose_detector_fps", defaults.pose_detector_fps)),
         pose_inference_threads=int(payload.get("pose_inference_threads", defaults.pose_inference_threads)),
         pose_engine=int(payload.get("pose_engine", defaults.pose_engine)),
+        pose_stream=int(payload.get("pose_stream", defaults.pose_stream)),
         gesture_samples=bool(payload.get("gesture_samples", defaults.gesture_samples)),
         pose_open_bent_height_ratio=float(
             payload.get("pose_open_bent_height_ratio", defaults.pose_open_bent_height_ratio)
@@ -292,6 +298,7 @@ DETECTOR_SETTINGS: dict[str, tuple[type, float, float]] = {
     "pose_detector_fps": (int, 5, 25),
     "pose_inference_threads": (int, 0, 16),
     "pose_engine": (int, 0, 2),
+    "pose_stream": (int, 0, 2),
     "gesture_samples": (bool, 0, 1),
     "pose_open_bent_height_ratio": (float, 0.1, 1.5),
     "pose_open_bent_spread_ratio": (float, 0.5, 3.0),

@@ -70,6 +70,9 @@ _BALANCED: dict[str, Any] = {
     "pose_detector_fps": 15,
     "pose_inference_threads": 3,
     "pose_engine": 1,
+    # Stream the live detector watches (app 0.9.20+): 1 = the light one when the
+    # camera has it, 0 = the main one unless the computer falls behind, 2 = main.
+    "pose_stream": 1,
     # The skeleton (no picture) of every doubt and highlight is sent as a
     # training example for the gesture judge.
     "gesture_samples": True,
@@ -127,11 +130,12 @@ OVERRIDE_RANGES: dict[str, tuple[float, float]] = {
     "pose_detector_fps": (5, 25),
     "pose_inference_threads": (0, 16),
     "pose_engine": (0, 2),
+    "pose_stream": (0, 2),
     "pose_open_bent_height_ratio": (0.1, 1.5),
     "pose_open_bent_spread_ratio": (0.5, 3.0),
     "pose_open_high_spread_ratio": (0.3, 3.0),
 }
-INTEGER_SETTINGS = {"pose_image_size", "pose_near_image_size", "pose_detector_fps", "pose_inference_threads", "pose_engine"}
+INTEGER_SETTINGS = {"pose_image_size", "pose_near_image_size", "pose_detector_fps", "pose_inference_threads", "pose_engine", "pose_stream"}
 BOOLEAN_SETTINGS = {"pose_far_zoom", "gesture_second_look", "gesture_samples"}
 
 

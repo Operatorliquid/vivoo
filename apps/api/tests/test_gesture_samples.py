@@ -41,6 +41,8 @@ def test_the_load_on_the_club_computer_is_set_from_the_platform() -> None:
     balanced = DETECTOR_PRESETS['balanced']
     assert (balanced['pose_detector_fps'], balanced['pose_inference_threads'], balanced['pose_engine']) == (15, 3, 1)
     assert balanced['gesture_samples'] is True
+    assert balanced['pose_stream'] == 1          # the light stream when the camera has one (app 0.9.20+)
+    assert validate_overrides({'pose_stream': 0}) == {'pose_stream': 0}
     assert validate_overrides({'pose_engine': 2, 'pose_inference_threads': 0, 'gesture_samples': False}) == {
         'pose_engine': 2, 'pose_inference_threads': 0, 'gesture_samples': False,
     }
