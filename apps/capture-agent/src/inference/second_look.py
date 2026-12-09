@@ -36,7 +36,10 @@ WAIT_SECONDS = 14.0
 # Square examined around the player, in recorded pixels.
 MIN_SIDE = 640
 MAX_SIDE = 1280
-PENDING = 3
+# Doubts that may wait their turn. A look works on what is already recorded, so
+# waiting costs nothing but time; with three, a burst of gestures dropped the
+# fourth doubt for good (26 asked, 19 examined in one test at the club).
+PENDING = 12
 # How far from the doubted spot a player may be, as a share of the square
 # (the square is three body heights wide, so about one body height).
 NEARBY = 0.33

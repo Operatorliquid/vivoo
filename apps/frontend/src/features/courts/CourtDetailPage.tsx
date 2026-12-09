@@ -37,7 +37,6 @@ export function CourtDetailPage({
   const [deviceId, setDeviceId] = useState(field.button?.device_id ?? '');
   const [secret, setSecret] = useState('');
   const [cameraOpen, setCameraOpen] = useState(false);
-  const [liveOpen, setLiveOpen] = useState(false);
   const [deleteCourtOpen, setDeleteCourtOpen] = useState(false);
   const [deleteCameraOpen, setDeleteCameraOpen] = useState(false);
   const [stopRecordingOpen, setStopRecordingOpen] = useState(false);
@@ -82,7 +81,6 @@ export function CourtDetailPage({
         </div>
         <div className="court-hero__actions">
           <Button variant="secondary" size="sm" iconBefore="qr" onClick={() => void copy(qrLink, data, `Enlace de ${field.name} copiado.`)}>Copiar enlace</Button>
-          {camera && desktopAvailable ? <Button variant="secondary" size="sm" iconBefore="play" onClick={() => setLiveOpen(true)}>Ver en vivo</Button> : null}
           {lastReplay && !recordingActive ? (
             <Button variant="primary" size="sm" iconBefore="play" onClick={() => setReplayOpen(true)}>Repetir último partido</Button>
           ) : null}
@@ -112,7 +110,7 @@ export function CourtDetailPage({
             {camera ? (
               <>
                 {desktopAvailable
-                  ? <CameraPreview camera={camera} paused={liveOpen || calibrationOpen} onFullscreen={() => setLiveOpen(true)} />
+                  ? <CameraPreview camera={camera} paused={calibrationOpen} />
                   : <CloudCameraStatus camera={camera} />}
                 {camera.recording_error && camera.status !== 'offline' ? (
                   <p className="camera-recording-alert" role="alert">
@@ -359,12 +357,7 @@ export function CourtDetailPage({
       />
 
       {camera && desktopAvailable ? (
-        <>
-          <Dialog open={liveOpen} onClose={() => setLiveOpen(false)} size="lg" title={`${field.name} en vivo`} description={camera.name}>
-            <CameraPreview camera={camera} mode="live" />
-          </Dialog>
-          <DetectorCalibration open={calibrationOpen} camera={camera} onClose={() => setCalibrationOpen(false)} onNotice={data.announce} />
-        </>
+        <DetectorCalibration open={calibrationOpen} camera={camera} onClose={() => setCalibrationOpen(false)} onNotice={data.announce} />
       ) : null}
 
       <Dialog

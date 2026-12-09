@@ -54,22 +54,19 @@ export function CloudCameraStatus({ camera }: { camera: OwnerCamera }) {
         <div><dt>Equipo local</dt><dd>{camera.agent_linked ? 'Vinculado' : 'Sin vincular'}</dd></div>
         <div><dt>Detector</dt><dd>{detector}</dd></div>
       </dl>
-      <p className="camera-cloud__note">La imagen en vivo se controla desde vivoo en la PC de la cancha.</p>
+      <p className="camera-cloud__note">La imagen de la cancha se ve desde vivoo en la PC del club.</p>
     </div>
   );
 }
 
 /**
- * Vista de la cámara servida por el agente local de la cancha.
- * Estados explícitos: conectando, imagen viva, o equipo local inalcanzable —
- * con el motivo, porque es la causa más habitual de que una cancha no capture.
+ * Imagen de la cámara servida por el agente local de la cancha: una foto que se
+ * renueva sola (una por segundo en un partido). No hay vista en movimiento:
+ * nadie la miraba y le costaba a la PC del club un núcleo entero.
+ * Estados explícitos: conectando, imagen, o equipo local inalcanzable — con el
+ * motivo, porque es la causa más habitual de que una cancha no capture.
  */
-export function CameraPreview({
-  camera,
-  mode = 'preview',
-  onFullscreen,
-  paused = false,
-}: { camera: OwnerCamera; mode?: 'preview' | 'live'; onFullscreen?: () => void; paused?: boolean }) {
+export function CameraPreview({ camera, paused = false }: { camera: OwnerCamera; paused?: boolean }) {
   const [streamUrl, setStreamUrl] = useState('');
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [agentAvailable, setAgentAvailable] = useState(false);
@@ -131,7 +128,7 @@ export function CameraPreview({
     refreshStatus();
     const interval = window.setInterval(refreshStatus, 5000);
     return () => { active = false; window.clearInterval(interval); };
-  }, [camera.id, camera.host, camera.agent_linked, camera.detector_status, camera.detector_fps, mode]);
+  }, [camera.id, camera.host, camera.agent_linked, camera.detector_status, camera.detector_fps]);
 
   useEffect(() => {
     if (!agentAvailable || paused) {
@@ -139,7 +136,7 @@ export function CameraPreview({
       return;
     }
     setState('loading');
-    setStreamUrl(localAgentPreviewUrl(mode, camera.id));
+    setStreamUrl(localAgentPreviewUrl('preview', camera.id));
     streamTimeout.current = window.setTimeout(scheduleReconnect, 12_000);
     return () => {
       if (streamTimeout.current !== null) {
@@ -147,7 +144,7 @@ export function CameraPreview({
         streamTimeout.current = null;
       }
     };
-  }, [agentAvailable, camera.id, mode, paused, scheduleReconnect, streamRevision]);
+  }, [agentAvailable, camera.id, paused, scheduleReconnect, streamRevision]);
 
   useEffect(() => () => {
     if (retryTimer.current !== null) window.clearTimeout(retryTimer.current);
@@ -181,11 +178,11 @@ export function CameraPreview({
       : detector.detail;
 
   return (
-    <div className={`preview preview--${mode}`}>
+    <div className="preview">
       <div className="preview__stage">
         {streamUrl && state !== 'error' ? (
           <>
-            <img className="preview__image" src={streamUrl} alt={`Imagen en vivo de ${camera.name}`} onLoad={markReady} onError={scheduleReconnect} />
+            <img className="preview__image" src={streamUrl} alt={`Imagen de ${camera.name}`} onLoad={markReady} onError={scheduleReconnect} />
             {state === 'loading' ? (
               <div className="preview__overlay">
                 <span className="preview__spinner" aria-hidden="true" />
@@ -209,7 +206,7 @@ export function CameraPreview({
 
         {state === 'ready' ? (
           <span className="preview__tag">
-            <i aria-hidden="true" /> {mode === 'live' ? 'En vivo' : 'Imagen local · 1 fps'}
+            <i aria-hidden="true" /> Imagen de la cancha
           </span>
         ) : null}
       </div>
@@ -219,12 +216,6 @@ export function CameraPreview({
         <span>{detectorLabel}</span>
         <small>{detectorDetail}</small>
       </div>
-
-      {mode === 'preview' && onFullscreen ? (
-        <button type="button" className="preview__expand" onClick={onFullscreen} disabled={state !== 'ready'}>
-          Ver en pantalla completa <Icon name="arrowRight" size={13} />
-        </button>
-      ) : null}
     </div>
   );
 }

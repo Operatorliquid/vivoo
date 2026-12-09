@@ -251,13 +251,18 @@ def test_a_shot_is_not_confirmed_and_another_player_does_not_count(tmp_path: Pat
     assert confirmed == []
 
 
-def test_doubts_wait_in_a_short_line_and_a_highlight_clears_them(tmp_path: Path) -> None:
+def test_doubts_wait_in_line_and_a_highlight_clears_them(tmp_path: Path) -> None:
+    from inference.second_look import PENDING
+
     now = time.time()
     look, commands = second_look(tmp_path, FakeDetector(range(0)), [], now)
-    assert all(look.request((0.5, 0.2), 0.1, now - 10 + index) for index in range(3))
+    # A burst of gestures: a dozen doubts wait their turn (with three, the fourth was lost for good).
+    assert PENDING >= 12
+    assert all(look.request((0.5, 0.2), 0.1, now - 100 + 8 * index) for index in range(PENDING))
     assert look.request((0.5, 0.2), 0.1, now) is False and look.skipped == 1     # the line is full
-    look.settle(now - 9.0, 5.0)                                                    # a highlight was made
-    assert look.stats()["skipped"] == 4 and look.stats()["requested"] == 4
+    look.settle(now - 100.0, 5.0)                                                  # a highlight was made at the first one
+    assert look.stats()["skipped"] == 2 and look.stats()["requested"] == PENDING + 1
+    look.settle(now - 9.0, 5.0)
     # A doubt already settled is not examined either.
     assert look.examine(Doubt((0.5, 0.2), 0.1, now - 8.0)) is None and commands == []
     # Nor one the recording does not hold.

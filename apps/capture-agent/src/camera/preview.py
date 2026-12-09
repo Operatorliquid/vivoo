@@ -62,8 +62,12 @@ def stream_mjpeg(rtsp_url: str, fps: int, rotation_degrees: int = 0, light: bool
     }
     if rotation_degrees not in rotations:
         raise ValueError("La rotación debe ser 0, 90, 180 o 270 grados")
+    # The panel's still picture (one a second) only needs the camera's key
+    # pictures: decoding all 25 a second of a 4K stream to show one took a
+    # whole core of the club computer around the clock.
+    still = ["-skip_frame", "nokey"] if fps == 1 else []
     process = _start_preview(
-        [ffmpeg, "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-timeout", "8000000", "-i", rtsp_url, "-an", "-vf", f"fps={fps},{rotations[rotation_degrees]}{LIGHT_PREVIEW_SCALE if light else PREVIEW_SCALE}", "-q:v", LIGHT_PREVIEW_JPEG_QUALITY if light else PREVIEW_JPEG_QUALITY, "-f", "mpjpeg", "-boundary_tag", "ffmpeg", "pipe:1"],
+        [ffmpeg, "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-timeout", "8000000", *still, "-i", rtsp_url, "-an", "-vf", f"fps={fps},{rotations[rotation_degrees]}{LIGHT_PREVIEW_SCALE if light else PREVIEW_SCALE}", "-q:v", LIGHT_PREVIEW_JPEG_QUALITY if light else PREVIEW_JPEG_QUALITY, "-f", "mpjpeg", "-boundary_tag", "ffmpeg", "pipe:1"],
     )
     try:
         if process.stdout is None:

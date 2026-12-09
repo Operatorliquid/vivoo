@@ -32,7 +32,10 @@ LINK_HISTORY = 20            # ten minutes of link checks
 # is really running and how hot it is. A processor at 97% that does a third of
 # the work it did ten minutes before is being slowed down (heat, power plan):
 # only these numbers tell that apart from "it has too much to do".
-PROBE_SECONDS = 120.0
+# Asking Windows who uses the processor is not free (PowerShell and its WMI
+# service took 5-20% of the club computer for a few seconds each time): every
+# ten minutes is enough to know how the computer is doing.
+PROBE_SECONDS = 600.0
 PROBE_TIMEOUT_SECONDS = 25
 PROBE_SCRIPT = (
     "$ErrorActionPreference='SilentlyContinue';"
