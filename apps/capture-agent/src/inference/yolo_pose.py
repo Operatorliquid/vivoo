@@ -58,6 +58,9 @@ class PoseFrame:
     observed_at: float | None = None
 
 
+# Live frames the detector analyses between two predictions of a waiting second look.
+LIVE_BURST = 2
+
 class YoloPoseDetector:
     def __init__(
         self,
@@ -122,6 +125,17 @@ class YoloPoseDetector:
         self._model = None
         # The live detector and the second look share the model: one at a time.
         self._predict_lock = threading.Lock()
+        # Whose turn the model is. The live detector and the second look share
+        # it; a plain lock let the second look's tight loop keep it for the
+        # whole 20-30 s of a look while the live detector got a frame now and
+        # then (10 FPS fell to 2-3 with looks queued). The live detector goes
+        # first; a waiting second look gets one prediction every LIVE_BURST
+        # live frames, and the model freely whenever the live one is not asking.
+        self._turn = threading.Condition()
+        self._model_busy = False
+        self._live_waiting = 0
+        self._background_waiting = 0
+        self._live_since_background = 0
         # "openvino" when the accelerated copy of the model is in use, "torch"
         # otherwise; ``engine_error`` keeps why the accelerated one was skipped.
         self.engine = "torch"
@@ -303,6 +317,41 @@ class YoloPoseDetector:
 
     def detect(self, model: object, frame: object) -> list[RawPerson]:
         """Run the full-frame pass and, when enabled, the zoomed pass over the far band."""
+        with self._turn:
+            self._live_waiting += 1
+            try:
+                while self._model_busy or (self._background_waiting and self._live_since_background >= LIVE_BURST):
+                    self._turn.wait(0.5)
+            finally:
+                self._live_waiting -= 1
+            self._model_busy = True
+        try:
+            return self._detect(model, frame)
+        finally:
+            with self._turn:
+                self._model_busy = False
+                self._live_since_background += 1
+                self._turn.notify_all()
+
+    def predict_background(self, model: object, image: object, image_size: int) -> list[RawPerson]:
+        """One prediction for work that is in no hurry (the second look): the live detector goes first."""
+        with self._turn:
+            self._background_waiting += 1
+            try:
+                while self._model_busy or (self._live_waiting and self._live_since_background < LIVE_BURST):
+                    self._turn.wait(0.5)
+            finally:
+                self._background_waiting -= 1
+            self._model_busy = True
+        try:
+            return self._predict(model, image, 0, 0, image_size)
+        finally:
+            with self._turn:
+                self._model_busy = False
+                self._live_since_background = 0
+                self._turn.notify_all()
+
+    def _detect(self, model: object, frame: object) -> list[RawPerson]:
         band = far_band(self.roi, self.far_zone, frame.shape[1], frame.shape[0]) if self.far_zoom else None
         if band is None:
             return merge_detections(self._predict(model, frame, 0, 0, self.image_size), [], None)

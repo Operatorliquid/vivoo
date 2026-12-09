@@ -27,7 +27,7 @@ from runtime.progressive import ProgressiveRecording
 from runtime.replays import LocalReplays
 
 
-AGENT_VERSION = "0.9.20"
+AGENT_VERSION = "0.9.21"
 # Folder mark: the server confirmed it has this whole match.
 UPLOADED_MARK = ".uploaded"
 # The keeper reports when the main cycle has been silent this many heartbeats.

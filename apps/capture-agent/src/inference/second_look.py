@@ -322,7 +322,10 @@ class SecondLook:
                 index += 1
                 reference = reference_for(history, at)
                 remember_frame(history, at, frame)
-                people = detector._predict(model, frame, 0, 0, min(detector.image_size, side))  # type: ignore[attr-defined]
+                size = min(detector.image_size, side)  # type: ignore[attr-defined]
+                background = getattr(detector, "predict_background", None)
+                # In no hurry: the live detector keeps the model between its predictions.
+                people = background(model, frame, size) if background else detector._predict(model, frame, 0, 0, size)  # type: ignore[attr-defined]
                 # Only the doubted player counts: a neighbour inside the square
                 # (or somebody behind the glass) is not what was asked about.
                 persons = [
