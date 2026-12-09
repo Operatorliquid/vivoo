@@ -115,8 +115,12 @@ class SecondLook:
         wall_clock: Callable[[], float] = time.time,
         popen: Callable = subprocess.Popen,
         runner: Callable = subprocess.run,
+        finished: bool = False,
     ) -> None:
         self.detector = detector
+        # A match that is over: every segment is closed and there is nothing to wait for.
+        self.finished = finished
+        self._left_over: list[Doubt] = []     # doubts a stop found waiting; see take_pending()
         self.segments = segments
         self.new_rules = new_rules
         self.on_confirmed = on_confirmed
@@ -176,8 +180,19 @@ class SecondLook:
     def stop(self) -> None:
         self._stop.set()
         with self._condition:
+            # Not thrown away: the match they belong to is on disk, and whoever
+            # ends it asks for them with take_pending().
+            self._left_over.extend(self._pending)
             self._pending.clear()
             self._condition.notify()
+
+    def take_pending(self) -> list[Doubt]:
+        """The doubts still waiting (also those a stop left behind), which stop being this look's."""
+        with self._condition:
+            taken = self._left_over + list(self._pending)
+            self._left_over = []
+            self._pending.clear()
+        return sorted(taken, key=lambda doubt: doubt.at)
 
     def stats(self) -> dict[str, object]:
         return {
@@ -208,7 +223,8 @@ class SecondLook:
 
     def _closed_segments(self) -> list[tuple[Path, float]]:
         closed: list[tuple[Path, float]] = []
-        for path in self.segments()[:-1]:     # the last one is still being written
+        segments = self.segments()
+        for path in segments if self.finished else segments[:-1]:     # the last one is still being written
             try:
                 closed.append((path, path.stat().st_mtime))
             except OSError:
@@ -240,8 +256,10 @@ class SecondLook:
         start, end = doubt.at - BEFORE_SECONDS, doubt.at + AFTER_SECONDS
         deadline = self.wall_clock() + WAIT_SECONDS
         closed = self._closed_segments()
-        while (not closed or closed[-1][1] < end) and self.wall_clock() < deadline:
+        while not self.finished and (not closed or closed[-1][1] < end) and self.wall_clock() < deadline:
             if self._stop.wait(0.5):
+                with self._condition:
+                    self._left_over.append(doubt)      # stopped while waiting: it is still owed a look
                 return None
             closed = self._closed_segments()
         if any(abs(doubt.at - at) <= window for at, window in tuple(self._settled)):

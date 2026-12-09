@@ -39,6 +39,7 @@ class GestureMonitor:
         minimum_positive_ratio: float = 0.0,
         open_hold_seconds: float = 0.0,
         second_look_hold_seconds: float = 0.0,
+        repeat_seconds: float = 20.0,
         second_look_open_hold_seconds: float = 0.0,
     ) -> None:
         self.detector = detector
@@ -47,6 +48,11 @@ class GestureMonitor:
         self.on_observation = on_observation
         self.hold_seconds = hold_seconds
         self.cooldown_seconds = cooldown_seconds
+        # A gesture this soon after a highlight is the same celebration (arms go
+        # up more than once): no second, nearly identical video. Later than this
+        # it is another point, and the agent starts its clip where the previous
+        # one ended.
+        self.repeat_seconds = max(0.0, float(repeat_seconds))
         self.release_seconds = release_seconds
         self.minimum_wrist_lift_ratio = minimum_wrist_lift_ratio
         self.minimum_local_motion = minimum_local_motion
@@ -148,14 +154,19 @@ class GestureMonitor:
         ) is not None
         fired = [value for value in confidences if value is not None]
         with self._gesture_lock:
-            recent = self._last_gesture_at is not None and abs(at - self._last_gesture_at) < self.merge_window_seconds
+            recent = self._last_gesture_at is not None and (
+                abs(at - self._last_gesture_at) < self.merge_window_seconds
+                or 0.0 <= at - self._last_gesture_at < self.repeat_seconds
+            )
             if fired and not recent:
                 self._last_gesture_at = at
         if fired:
             if recent:
-                return None  # both rules can complete on the same celebration: one highlight
+                return None  # the same celebration (or both rules completing on it): one highlight
             if self.second_look is not None:
-                self.second_look.settle(self._time_of_day(at), max(self.merge_window_seconds, COVERED_AFTER_SECONDS))
+                self.second_look.settle(
+                    self._time_of_day(at), max(self.merge_window_seconds, COVERED_AFTER_SECONDS, self.repeat_seconds),
+                )
             if self.samples is not None:
                 plain = confidences[0] is not None
                 engine = self._engine if plain else self._open_engine
@@ -179,10 +190,17 @@ class GestureMonitor:
         with self._gesture_lock:
             if self._last_gesture_at is not None:
                 apart = steady - self._last_gesture_at
-                if abs(apart) < self.merge_window_seconds or -COVERED_BEFORE_SECONDS <= apart <= COVERED_AFTER_SECONDS:
-                    return  # that moment is already inside the highlight made meanwhile
+                if abs(apart) < self.merge_window_seconds or -COVERED_BEFORE_SECONDS <= apart <= max(
+                    COVERED_AFTER_SECONDS, self.repeat_seconds,
+                ):
+                    return  # already inside the highlight made meanwhile, or the same celebration
             self._last_gesture_at = max(steady, self._last_gesture_at or steady)
         self.on_gesture(confidence, datetime.fromtimestamp(at, timezone.utc))
+
+    def take_pending_looks(self) -> list[object]:
+        """Doubts the second look had not reached: the match that ends gets them looked at on its own recording."""
+        take = getattr(self.second_look, "take_pending", None)
+        return list(take()) if take is not None else []
 
     def take_near_misses(self) -> list[dict[str, object]]:
         """Raised arms that did not become a highlight since the last call."""

@@ -80,6 +80,9 @@ class AgentConfig:
     # enough to see the two arms of a smash "up" for an instant. Never less
     # than the live hold; 0 means "the same as live".
     second_look_hold_seconds: float = 0.7
+    # A new gesture within this many seconds of a highlight is the same
+    # celebration and makes no second video.
+    gesture_repeat_seconds: float = 20.0
     second_look_open_hold_seconds: float = 0.5
     # How hard the detector may push the computer. A steady 12 frames a second
     # on three processor threads sees more than a sprint at 15 on every core
@@ -249,6 +252,7 @@ def load_config(path: Path) -> AgentConfig:
         ),
         gesture_second_look=bool(payload.get("gesture_second_look", defaults.gesture_second_look)),
         second_look_hold_seconds=float(payload.get("second_look_hold_seconds", defaults.second_look_hold_seconds)),
+        gesture_repeat_seconds=float(payload.get("gesture_repeat_seconds", defaults.gesture_repeat_seconds)),
         second_look_open_hold_seconds=float(
             payload.get("second_look_open_hold_seconds", defaults.second_look_open_hold_seconds)
         ),
@@ -294,6 +298,7 @@ DETECTOR_SETTINGS: dict[str, tuple[type, float, float]] = {
     "gesture_open_hold_seconds": (float, 0.0, 5.0),
     "gesture_second_look": (bool, 0, 1),
     "second_look_hold_seconds": (float, 0.0, 5.0),
+    "gesture_repeat_seconds": (float, 0.0, 120.0),
     "second_look_open_hold_seconds": (float, 0.0, 5.0),
     "pose_detector_fps": (int, 5, 25),
     "pose_inference_threads": (int, 0, 16),

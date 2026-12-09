@@ -62,6 +62,9 @@ _BALANCED: dict[str, Any] = {
     # court) are kept; with 0.7 / 0.7 the mid-court one is lost.
     "second_look_hold_seconds": 0.7,
     "second_look_open_hold_seconds": 0.5,
+    # A new gesture within this many seconds of a highlight is the same celebration
+    # and makes no second video (app 0.9.21+); later ones start where the previous ended.
+    "gesture_repeat_seconds": 20.0,
     # How hard the detector pushes the club computer (app 0.9.19+). The club PC
     # ran at 95-100% for whole matches while its detector fell from 15 frames a
     # second to 5; the same detector does 25 on two small server threads. A
@@ -127,6 +130,7 @@ OVERRIDE_RANGES: dict[str, tuple[float, float]] = {
     "gesture_open_hold_seconds": (0.0, 5.0),
     "second_look_hold_seconds": (0.0, 5.0),
     "second_look_open_hold_seconds": (0.0, 5.0),
+    "gesture_repeat_seconds": (0.0, 120.0),
     "pose_detector_fps": (5, 25),
     "pose_inference_threads": (0, 16),
     "pose_engine": (0, 2),

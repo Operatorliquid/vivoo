@@ -192,3 +192,117 @@ def test_the_computer_keeps_reporting_while_the_main_cycle_is_busy(tmp_path: Pat
     assert runtime.keep_heartbeat() is True
     assert beats == ["online", "online"]
     assert runtime.keep_heartbeat() is False           # once, not in a loop
+
+
+def _looking_runtime(tmp_path: Path, monkeypatch, verdicts: dict[float, float | None]):
+    """A runtime whose match ends with doubts still waiting for their second look."""
+    import os
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    import runtime.agent as agent_module
+    from inference.second_look import Doubt
+
+    def runner(command, **_kwargs):
+        if command[0] == "ffprobe":
+            return SimpleNamespace(stdout="60.0\n")
+        Path(command[-1]).write_bytes(b"mp4")
+        return SimpleNamespace(stdout="")
+
+    runtime, _processes, _commands = _runtime(tmp_path, runner=runner)
+    runtime.flush_media_outbox = lambda: False
+    runtime.flush_outbox = lambda: None
+    runtime.state.update(active_session_id=FIRST)
+    runtime.sync_recording()
+    now = time.time()
+    for index in range(12):                                  # the last minute of the match, in 5 s segments
+        segment = runtime.recorder.session_dir / f"segment-{index:06d}.ts"
+        segment.write_bytes(b"ts")
+        os.utime(segment, (now - 60 + 5 * (index + 1), now - 60 + 5 * (index + 1)))
+    seen: list[dict] = []
+
+    class FakeLook:
+        def __init__(self, detector, segments, new_rules, on_confirmed, segment_seconds=5.0, camera_fps=None, finished=False):
+            self.segments, self.finished, self.on_sample = segments, finished, None
+
+        def examine(self, doubt):
+            seen.append({
+                "ago": round(now - doubt.at), "finished": self.finished, "segments": len(self.segments()),
+                "recording_next": runtime.recorder.session_id, "kept": FIRST in runtime._looking,
+            })
+            return verdicts[round(now - doubt.at)]
+
+    monkeypatch.setattr(agent_module, "SecondLook", FakeLook)
+    main = SimpleNamespace(examined=0, confirmed=0, camera_fps=lambda: 25.0, on_sample=None)
+    waiting = [Doubt((0.4, 0.2), 0.12, now - ago) for ago in sorted(verdicts, reverse=True)]
+    runtime.gesture_monitor = SimpleNamespace(
+        detector=object(), fresh_rules=lambda: None, second_look=main, running=False, source=None,
+        take_pending_looks=lambda: [waiting.pop(0) for _ in range(len(waiting))],
+        confirm=lambda confidence, at: runtime._handle_gesture(confidence, datetime.fromtimestamp(at, timezone.utc)),
+        start=lambda *_a, **_k: None, stop=lambda: None,
+    )
+    return runtime, seen, main, now
+
+
+def test_doubts_waiting_when_a_match_ends_are_looked_at_on_its_own_recording(tmp_path: Path, monkeypatch) -> None:
+    """They used to be thrown away: a gesture after the last point of a match never became a highlight."""
+    runtime, seen, main, now = _looking_runtime(tmp_path, monkeypatch, {40: None, 12: 0.93})
+    runtime.state.update(active_session_id=SECOND)          # the next players scan the QR
+    started = time.monotonic()
+    runtime.sync_recording()
+    assert time.monotonic() - started < 2.0 and runtime.recorder.session_id == SECOND      # nobody waits for the looks
+
+    events = _wait_for(lambda: runtime.outbox.pending())
+    assert _wait_for(lambda: FIRST not in runtime._looking)
+    # Both doubts were examined on the finished match, while the next one was already recording.
+    assert [look["ago"] for look in seen] == [40, 12]
+    assert all(look["finished"] and look["segments"] == 12 and look["recording_next"] == SECOND and look["kept"] for look in seen)
+    assert (main.examined, main.confirmed) == (2, 1)
+    # The confirmed one is a highlight of the match that ended, not of the one being played.
+    assert len(events) == 1
+    payload = events[0]["payload"] if "payload" in events[0] else events[0]
+    payload = __import__("json").loads(payload) if isinstance(payload, str) else payload
+    assert payload["session_id"] == FIRST
+    assert abs(__import__("datetime").datetime.fromisoformat(payload["occurred_at"]).timestamp() - (now - 12)) < 0.5
+    assert Path(payload["local_source_path"]).exists()
+
+
+def test_a_finished_match_keeps_its_segments_until_its_last_looks_are_done(tmp_path: Path, monkeypatch) -> None:
+    release = threading.Event()
+    runtime, seen, _main, _now = _looking_runtime(tmp_path, monkeypatch, {20: None})
+    import runtime.agent as agent_module
+
+    slow = agent_module.SecondLook
+
+    class SlowLook(slow):
+        def examine(self, doubt):
+            release.wait(5)
+            return super().examine(doubt)
+
+    monkeypatch.setattr(agent_module, "SecondLook", SlowLook)
+    runtime.state.update(active_session_id=None)             # the match ends and nobody else plays
+    runtime.sync_recording()
+    assert FIRST in runtime._looking
+    # The server already has the whole match: the segments would be removed now...
+    runtime._match_reached_the_server(FIRST)
+    assert runtime._match_segments(FIRST), "the second look still needs them"
+    assert runtime.recover_orphaned_recordings() == 0 and runtime._match_segments(FIRST)
+    release.set()
+    assert _wait_for(lambda: FIRST not in runtime._looking)
+    assert _wait_for(lambda: not runtime._match_dir(FIRST).exists())     # ...and are removed once it is done
+    assert seen and seen[0]["segments"] == 12
+
+
+def test_a_point_played_right_after_another_starts_where_the_first_video_ended(tmp_path: Path) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    runtime, _processes, _commands = _runtime(tmp_path)
+    first = datetime(2026, 12, 9, 18, 0, 0, tzinfo=timezone.utc)
+    assert runtime._seconds_before(FIRST, first) == 30                               # 30 s before, 8 after
+    assert runtime._seconds_before(FIRST, first + timedelta(seconds=25)) == 17       # starts where the first ended
+    assert runtime._seconds_before(FIRST, first + timedelta(seconds=25 + 60)) == 30  # far enough: a full one
+    # A gesture confirmed out of order (older than the latest video) keeps its 30 s...
+    assert runtime._seconds_before(FIRST, first - timedelta(seconds=50)) == 30
+    # ...another match starts from scratch, and a video is never shorter than 5 s before the gesture.
+    assert runtime._seconds_before(SECOND, first + timedelta(seconds=26)) == 30
+    assert runtime._seconds_before(SECOND, first + timedelta(seconds=26 + 9)) == 5

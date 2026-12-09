@@ -42,6 +42,9 @@ DETECTOR_SLOW_SECONDS = 15.0
 # the raised arms are clearly visible (and false positives easy to spot).
 HIGHLIGHT_BEFORE_SECONDS = 30
 HIGHLIGHT_AFTER_SECONDS = 8
+# A highlight that follows another closely starts where the previous one ended
+# (no footage shown twice), but never with less than this before the gesture.
+MIN_HIGHLIGHT_BEFORE_SECONDS = 5
 # Reconnections on the secondary stream before giving up on it for the camera.
 DETECTOR_SUBSTREAM_FAILURES = 3
 
@@ -83,6 +86,14 @@ class LocalAgentRuntime:
         # Matches whose whole file is being built in the background.
         self._finishing: set[str] = set()
         self._finishing_lock = threading.Lock()
+        # Matches whose waiting second looks are being finished on their own
+        # recording: their segments stay on disk meanwhile.
+        self._looking: set[str] = set()
+        # The match that just ended: a gesture confirmed after its end is still its highlight.
+        self._previous_match: dict[str, object] | None = None
+        # Where each match's latest highlight ends, so the next one starts there.
+        self._highlight_end: dict[str, datetime] = {}
+        self._highlight_lock = threading.Lock()
         self._last_heartbeat_try = 0.0
         self._last_heartbeat_status = ""
         self._sample_lock = threading.Lock()
@@ -162,6 +173,7 @@ class LocalAgentRuntime:
             merge_window_seconds=self.config.gesture_merge_window_seconds,
             open_hold_seconds=self.config.gesture_open_hold_seconds,
             second_look_hold_seconds=self.config.second_look_hold_seconds,
+            repeat_seconds=self.config.gesture_repeat_seconds,
             second_look_open_hold_seconds=self.config.second_look_open_hold_seconds,
         )
         # The live view during a match is fed by the frames the detector decodes.
@@ -523,6 +535,17 @@ class LocalAgentRuntime:
                 # What reached the disk is still sent below.
                 self.state.update(last_error=f"Deteniendo la grabación: {error}")
             self.state.update(recording=False, recording_session_id=None)
+            doubts: list[object] = []
+            if recording_session_id:
+                # Doubts the second look had not reached belong to this match:
+                # they are looked at on its recording, in the background.
+                self._previous_match = {
+                    "session_id": str(recording_session_id), "rotation": rotation, "ended_at": datetime.now(timezone.utc),
+                }
+                take = getattr(self.gesture_monitor, "take_pending_looks", None)
+                doubts = take() if take is not None else []
+                if doubts:
+                    self._looking.add(str(recording_session_id))
             # First the new match (every second of it counts), then the old one.
             next_session_id = self.state.snapshot().get("active_session_id")
             if next_session_id and next_session_id != recording_session_id and self.config.camera.host:
@@ -531,6 +554,47 @@ class LocalAgentRuntime:
                 queued = self._finish_match(str(recording_session_id), rotation) == "queued"
         if queued:
             threading.Thread(target=self.flush_media_outbox, name="recording-upload", daemon=True).start()
+        if recording_session_id and doubts:
+            threading.Thread(
+                target=self._finish_looks, args=(str(recording_session_id), doubts), name="second-look-tail", daemon=True,
+            ).start()
+
+    def _finish_looks(self, session_id: str, doubts: list[object]) -> None:
+        """Second looks a match left waiting, done on its own recording while the next match plays."""
+        monitor = self.gesture_monitor
+        main = getattr(monitor, "second_look", None)
+
+        def segments() -> list[Path]:
+            return sorted(self._match_segments(session_id), key=lambda path: (path.stat().st_mtime_ns, path.name))
+
+        try:
+            look = SecondLook(
+                monitor.detector, segments, monitor.fresh_rules, lambda *_: None,
+                segment_seconds=float(self.recorder.SEGMENT_SECONDS),
+                camera_fps=getattr(main, "camera_fps", lambda: 25.0), finished=True,
+            )
+            look.on_sample = getattr(main, "on_sample", None)
+            for doubt in doubts:
+                if self._stop.is_set():
+                    break
+                try:
+                    confidence = look.examine(doubt)
+                except Exception as error:  # a late look must never disturb the match being played
+                    self.state.update(last_error=f"Segunda mirada del partido {session_id[:8]}: {str(error)[:120]}")
+                    continue
+                if main is not None:
+                    main.examined += 1
+                if confidence is not None:
+                    if main is not None:
+                        main.confirmed += 1
+                    # The same rules as during the match decide whether it is a
+                    # new highlight; its time sends it to the match that ended.
+                    monitor.confirm(confidence, doubt.at)
+        finally:
+            self._looking.discard(session_id)
+            match_dir = self._match_dir(session_id)
+            if (match_dir / UPLOADED_MARK).exists():
+                shutil.rmtree(match_dir, ignore_errors=True)     # the server had it already; it only waited for us
 
     def _finish_match(self, session_id: str, rotation: int) -> str:
         """Queue what completes ``session_id``: "queued", "building" or "" (nothing recorded).
@@ -582,7 +646,8 @@ class LocalAgentRuntime:
             assembler.rotation_degrees = rotation
             assembler._assemble(segments, output_path, low_priority=True)
             if output_path.exists():
-                shutil.rmtree(self._match_dir(session_id), ignore_errors=True)
+                if session_id not in self._looking:
+                    shutil.rmtree(self._match_dir(session_id), ignore_errors=True)
                 self._queue_recording_upload(output_path, session_id)
                 self.flush_media_outbox()
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
@@ -600,6 +665,8 @@ class LocalAgentRuntime:
             (match_dir / UPLOADED_MARK).write_text("ok", encoding="utf-8")
         except OSError:
             pass
+        if session_id in self._looking:
+            return      # its last second looks still read the segments; they remove them when done
         shutil.rmtree(match_dir, ignore_errors=True)
 
     def _stop_recording_whole(self) -> None:
@@ -714,6 +781,7 @@ class LocalAgentRuntime:
             queued = {str(item.get("upload_id")) for item in self.outbox.pending_media()}
             with self._finishing_lock:
                 in_use |= set(self._finishing)
+            in_use |= set(self._looking)
             for session_root in sorted(recordings.glob("session-*")):
                 if not session_root.is_dir():
                     continue
@@ -1095,8 +1163,14 @@ class LocalAgentRuntime:
     def _handle_gesture(self, confidence: float, occurred_at: datetime) -> None:
         if self.config.camera.detection_mode != "arms_up":
             return
-        if not self.state.snapshot().get("active_session_id"):
+        active_session_id = self.state.snapshot().get("active_session_id")
+        previous = self._previous_match
+        # A gesture from before the last match ended is that match's (a second
+        # look can confirm it after the next match has started).
+        late = previous is not None and occurred_at <= previous["ended_at"]  # type: ignore[operator]
+        if not late and not active_session_id:
             return
+        session_id = str(previous["session_id"]) if late else str(active_session_id)  # type: ignore[index]
         event = gesture_event(
             occurred_at,
             confidence,
@@ -1109,7 +1183,7 @@ class LocalAgentRuntime:
             event_type=event.event_type,
             occurred_at=event.occurred_at,
             confidence=event.confidence,
-            buffer_start_at=occurred_at - timedelta(seconds=HIGHLIGHT_BEFORE_SECONDS),
+            buffer_start_at=occurred_at - timedelta(seconds=self._seconds_before(session_id, occurred_at)),
             buffer_end_at=occurred_at + timedelta(seconds=self.highlight_after_seconds),
         )
         self.state.update(
@@ -1117,11 +1191,60 @@ class LocalAgentRuntime:
             last_gesture_confidence=confidence,
         )
         threading.Thread(
-            target=self._process_gesture_event,
-            args=(event,),
+            target=self._process_late_gesture if late else self._process_gesture_event,
+            args=(event, previous) if late else (event,),
             name=f"highlight-{event.source_id[:8]}",
             daemon=True,
         ).start()
+
+    def _seconds_before(self, session_id: str, occurred_at: datetime) -> int:
+        """How much before the gesture its video starts: 30 s, or where the previous video ended.
+
+        Two points played close together used to give two videos sharing most
+        of their footage. The second one now starts where the first ended.
+        """
+        after = timedelta(seconds=self.highlight_after_seconds)
+        before = HIGHLIGHT_BEFORE_SECONDS
+        with self._highlight_lock:
+            last_end = self._highlight_end.get(session_id)
+            # Only a later gesture is shortened: one confirmed out of order keeps its 30 s.
+            if last_end is not None and occurred_at + after > last_end:
+                before = min(before, max(MIN_HIGHLIGHT_BEFORE_SECONDS, int((occurred_at - last_end).total_seconds())))
+            if last_end is None or occurred_at + after > last_end:
+                self._highlight_end.pop(session_id, None)
+                self._highlight_end[session_id] = occurred_at + after
+            while len(self._highlight_end) > 6:      # a few matches back is plenty
+                self._highlight_end.pop(next(iter(self._highlight_end)))
+        return before
+
+    @staticmethod
+    def _clip_seconds(event: NormalizedCaptureEvent, default: int) -> int:
+        if event.buffer_start_at and event.buffer_end_at and event.buffer_end_at > event.buffer_start_at:
+            seconds = round((event.buffer_end_at - event.buffer_start_at).total_seconds(), 3)
+            return int(seconds) if seconds.is_integer() else seconds  # type: ignore[return-value]
+        return default
+
+    def _process_late_gesture(self, event: NormalizedCaptureEvent, match: dict[str, object]) -> None:
+        """A highlight of the match that already ended, cut from its recording."""
+        session_id = str(match["session_id"])
+        with self._event_lock:
+            try:
+                cutter = LocalRecorder(
+                    self.config.resolved_storage_dir, runner=getattr(self.recorder, "runner", subprocess.run),
+                )
+                cutter.session_dir = self._match_dir(session_id) / "segments"
+                cutter.rotation_degrees = int(match.get("rotation") or 0)  # type: ignore[arg-type]
+                source_path = self.config.resolved_storage_dir / "highlight-sources" / f"{event.source_id}.mp4"
+                cutter.export_recent_clip(
+                    source_path, seconds=self._clip_seconds(event, HIGHLIGHT_BEFORE_SECONDS + self.highlight_after_seconds),
+                    end_at=event.buffer_end_at.timestamp() if event.buffer_end_at else None,
+                )
+                self.outbox.enqueue(event, session_id=session_id, local_source_path=source_path)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                self.state.update(last_error=f"No se pudo guardar el gesto del partido anterior: {error}")
+                return
+        self.state.update(queued_events=self.outbox.pending_count())
+        self.flush_outbox()
 
     def _process_gesture_event(
         self,
@@ -1141,7 +1264,7 @@ class LocalAgentRuntime:
         with self._event_lock:
             try:
                 self._queue_event_with_media(
-                    event, seconds=HIGHLIGHT_BEFORE_SECONDS + self.highlight_after_seconds,
+                    event, seconds=self._clip_seconds(event, HIGHLIGHT_BEFORE_SECONDS + self.highlight_after_seconds),
                     end_at=event.buffer_end_at.timestamp() if event.buffer_end_at else None,
                 )
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:

@@ -116,7 +116,7 @@ def test_a_clear_gesture_needs_no_second_look() -> None:
     now = time.monotonic()
     clear = [[seen()]] * 4 + [[seen(raised=True)]] * 10 + [[seen()]] * 6
     assert len(feed(monitor, clear, now - 2.0)) == 1
-    assert len(look.settled) == 1 and look.settled[0][1] == 8.0   # what the highlight's clip covers after the gesture
+    assert len(look.settled) == 1 and look.settled[0][1] == 20.0  # a doubt this close is the same celebration
     # The doubt came first (a quarter of a second in); the highlight settles it.
     assert len(look.requests) <= 1
     if look.requests:
@@ -125,13 +125,14 @@ def test_a_clear_gesture_needs_no_second_look() -> None:
 
 def test_a_confirmed_doubt_becomes_a_highlight_dated_at_the_doubt() -> None:
     monitor, _look, made = monitor_with_look()
-    doubt_at = time.time() - 9.0
+    doubt_at = time.time() - 30.0
     monitor.confirm(0.93, doubt_at)
     assert len(made) == 1 and made[0][0] == 0.93
     assert abs(made[0][1].timestamp() - doubt_at) < 0.01 and made[0][1].tzinfo == timezone.utc
     monitor.confirm(0.9, doubt_at + 2.0)                          # same celebration
+    monitor.confirm(0.9, doubt_at + 14.0)                         # arms up again a little later: still the same one
     assert len(made) == 1
-    # A gesture the live rules catch right now still counts: it is nine seconds later.
+    # A gesture the live rules catch right now still counts: it is another point, half a minute later.
     clear = [[seen()]] * 4 + [[seen(raised=True)]] * 10
     assert len(feed(monitor, clear, time.monotonic() - 1.0)) == 1
     # ...and a late confirmation of that same moment does not repeat it.
@@ -328,3 +329,47 @@ def test_a_confirmed_gesture_inside_an_existing_highlight_makes_no_second_one() 
     assert made == []
     monitor.confirm(0.95, now - 45)     # 25 s before it: its own point, its own highlight
     assert made == [0.95]
+
+
+def test_arms_up_again_within_twenty_seconds_is_the_same_celebration() -> None:
+    """Two gestures a few seconds apart made two nearly identical videos."""
+    monitor, look, _made = monitor_with_look()
+    start = time.monotonic() - 60.0
+    rest, up = [[seen()]] * 4, [[seen(raised=True)]] * 10
+    assert len(feed(monitor, rest + up, start)) == 1                      # the point is celebrated
+    assert feed(monitor, rest + up, start + 10.0) == []                   # arms up again 10 s later: no second video
+    assert feed(monitor, rest + up, start + 18.0) == []
+    assert len(feed(monitor, rest + up, start + 26.0)) == 1               # another point: it counts
+    # and no doubt is sent to the second look during a celebration either
+    monitor, look, _made = monitor_with_look()
+    assert len(feed(monitor, rest + up, start)) == 1
+    asked = len(look.requests)                    # the doubt raised before the gesture completed, if any
+    doubtful = [[seen(maybe=True)]] * 6
+    feed(monitor, rest + doubtful, start + 6.0)
+    assert len(look.requests) == asked
+
+
+def test_doubts_left_waiting_are_kept_for_the_match_that_ends(tmp_path: Path) -> None:
+    now = time.time()
+    look, _commands = second_look(tmp_path, FakeDetector(range(0)), [], now)
+    look.request((0.5, 0.2), 0.1, now - 20.0)
+    look.request((0.4, 0.2), 0.1, now - 50.0)
+    look.stop()                                           # the match ends: they used to be thrown away here
+    taken = look.take_pending()
+    assert [round(now - doubt.at) for doubt in taken] == [50, 20]         # oldest first
+    assert look.take_pending() == []
+
+
+def test_a_finished_match_is_looked_at_whole_without_waiting(tmp_path: Path) -> None:
+    now = time.time()
+    confirmed: list = []
+    look, commands = second_look(tmp_path, FakeDetector(range(20, 34)), confirmed, now)
+    # A gesture in the last seconds of the match: on a live recording the look would wait
+    # for the next segment to close; a finished one has no next segment.
+    late = Doubt((0.5, 0.18), 0.1, now - 1.0)
+    look.finished = True
+    started = time.time()
+    confidence = look.examine(late)
+    assert time.time() - started < 3.0
+    assert commands, "the last segment of a finished match is examined too"
+    assert confidence is None or confidence > 0.5
