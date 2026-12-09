@@ -32,7 +32,8 @@ if [ "$RECORDING" != "0" ]; then once "version $SHORT en espera: hay partidos gr
 release() {
   cd "$REPO" \
   && docker run --rm -v "$REPO":/w -w /w -e CI=true node:22-alpine sh -c "corepack enable && pnpm install --frozen-lockfile --store-dir /w/.pnpm-store >/dev/null && pnpm --filter @courtvision/frontend build" >/dev/null 2>&1 \
-  && cd "$REPO/infra/deploy" && $COMPOSE build -q >/dev/null 2>&1 && $COMPOSE up -d >/dev/null 2>&1
+  && cd "$REPO/infra/deploy" && $COMPOSE build -q >/dev/null 2>&1 && $COMPOSE up -d >/dev/null 2>&1 \
+  && { $COMPOSE restart web >/dev/null 2>&1 || true; }   # so nginx reads the nginx.conf that came with this version
 }
 healthy() {
   for _ in $(seq 1 36); do
@@ -44,9 +45,11 @@ healthy() {
 
 log "desplegando $(git rev-parse --short "$LOCAL") -> $SHORT: $(git log -1 --format=%s "$REMOTE" | cut -c1-90)"
 git merge -q --ff-only origin/main 2>/dev/null || { log "el servidor tiene cambios propios; no actualizo"; echo "$REMOTE" > "$STATE/failed"; exit 1; }
-if release && healthy; then
+if release; then built=si; else built=no; fi
+if [ "$built" = si ] && healthy; then
   log "version $SHORT en produccion y sana"; rm -f "$STATE/last-note"
 else
+  [ "$built" = si ] && log "la version $SHORT se instalo pero /health no respondio sano en 3 minutos" || log "la version $SHORT no se pudo construir o levantar"
   log "la version $SHORT no quedo sana: vuelvo a $(git rev-parse --short "$LOCAL")"
   echo "$REMOTE" > "$STATE/failed"
   git reset -q --hard "$LOCAL"
