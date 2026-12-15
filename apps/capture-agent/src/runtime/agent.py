@@ -27,7 +27,7 @@ from runtime.progressive import ProgressiveRecording
 from runtime.replays import LocalReplays
 
 
-AGENT_VERSION = "0.9.21"
+AGENT_VERSION = "0.9.22"
 # Folder mark: the server confirmed it has this whole match.
 UPLOADED_MARK = ".uploaded"
 # How long a finished match waits for a highlight being cut from it (a copy takes seconds).
