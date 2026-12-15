@@ -30,6 +30,8 @@ from runtime.replays import LocalReplays
 AGENT_VERSION = "0.9.21"
 # Folder mark: the server confirmed it has this whole match.
 UPLOADED_MARK = ".uploaded"
+# How long a finished match waits for a highlight being cut from it (a copy takes seconds).
+LATE_CLIP_SECONDS = 300.0
 # The keeper reports when the main cycle has been silent this many heartbeats.
 HEARTBEAT_KEEPER_FACTOR = 1.5
 
@@ -89,6 +91,9 @@ class LocalAgentRuntime:
         # Matches whose waiting second looks are being finished on their own
         # recording: their segments stay on disk meanwhile.
         self._looking: set[str] = set()
+        # Highlights being cut from a match that already ended, by match. Its
+        # recording must stay on disk until every one of them is done.
+        self._late_clips: dict[str, list[threading.Thread]] = {}
         # The match that just ended: a gesture confirmed after its end is still its highlight.
         self._previous_match: dict[str, object] | None = None
         # Where each match's latest highlight ends, so the next one starts there.
@@ -591,6 +596,11 @@ class LocalAgentRuntime:
                     # new highlight; its time sends it to the match that ended.
                     monitor.confirm(confidence, doubt.at)
         finally:
+            # A confirmed gesture is cut from this recording by its own thread,
+            # which has only just started: letting go now (and removing the
+            # segments below) lost that highlight on a busy computer.
+            for clip in self._late_clips.pop(session_id, []):
+                clip.join(timeout=LATE_CLIP_SECONDS)
             self._looking.discard(session_id)
             match_dir = self._match_dir(session_id)
             if (match_dir / UPLOADED_MARK).exists():
@@ -1190,12 +1200,15 @@ class LocalAgentRuntime:
             last_gesture_at=occurred_at.isoformat(),
             last_gesture_confidence=confidence,
         )
-        threading.Thread(
+        clip = threading.Thread(
             target=self._process_late_gesture if late else self._process_gesture_event,
             args=(event, previous) if late else (event,),
             name=f"highlight-{event.source_id[:8]}",
             daemon=True,
-        ).start()
+        )
+        if late and session_id in self._looking:
+            self._late_clips.setdefault(session_id, []).append(clip)
+        clip.start()
 
     def _seconds_before(self, session_id: str, occurred_at: datetime) -> int:
         """How much before the gesture its video starts: 30 s, or where the previous video ended.

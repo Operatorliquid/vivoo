@@ -252,8 +252,8 @@ def test_doubts_waiting_when_a_match_ends_are_looked_at_on_its_own_recording(tmp
     runtime.sync_recording()
     assert time.monotonic() - started < 2.0 and runtime.recorder.session_id == SECOND      # nobody waits for the looks
 
-    events = _wait_for(lambda: runtime.outbox.pending())
     assert _wait_for(lambda: FIRST not in runtime._looking)
+    events = runtime.outbox.pending()                       # the match lets go only once its highlight is cut
     # Both doubts were examined on the finished match, while the next one was already recording.
     assert [look["ago"] for look in seen] == [40, 12]
     assert all(look["finished"] and look["segments"] == 12 and look["recording_next"] == SECOND and look["kept"] for look in seen)
@@ -265,6 +265,41 @@ def test_doubts_waiting_when_a_match_ends_are_looked_at_on_its_own_recording(tmp
     assert payload["session_id"] == FIRST
     assert abs(__import__("datetime").datetime.fromisoformat(payload["occurred_at"]).timestamp() - (now - 12)) < 0.5
     assert Path(payload["local_source_path"]).exists()
+
+
+def test_a_finished_match_keeps_its_segments_until_its_late_highlight_is_cut(tmp_path: Path, monkeypatch) -> None:
+    """The look confirmed a gesture and let go of the match at once; the highlight, cut by
+    its own thread, then found the recording gone (15 Dec 2026, on a loaded test runner)."""
+    from runtime.agent import UPLOADED_MARK
+
+    runtime, _seen, _main, _now = _looking_runtime(tmp_path, monkeypatch, {12: 0.93})
+    cutting, release = threading.Event(), threading.Event()
+    cut = runtime._process_late_gesture
+    at_cut: dict[str, object] = {}
+
+    def slow_cut(event, match):
+        cutting.set()
+        release.wait(5.0)                                    # a busy computer: the cut starts late
+        at_cut.update(held=FIRST in runtime._looking, segments=len(runtime._match_segments(FIRST)))
+        cut(event, match)
+
+    runtime._process_late_gesture = slow_cut
+    runtime.state.update(active_session_id=SECOND)
+    runtime.sync_recording()
+    assert cutting.wait(5.0)
+    # The server confirms it has the whole match while the highlight is still to be cut.
+    runtime._match_reached_the_server(FIRST)
+    time.sleep(0.15)
+    assert FIRST in runtime._looking and len(runtime._match_segments(FIRST)) == 12
+    assert (runtime._match_dir(FIRST) / UPLOADED_MARK).exists()
+    release.set()
+
+    events = _wait_for(lambda: runtime.outbox.pending())
+    assert at_cut == {"held": True, "segments": 12} and len(events) == 1
+    # Only then the match lets go of its recording.
+    assert _wait_for(lambda: FIRST not in runtime._looking)
+    assert _wait_for(lambda: not runtime._match_dir(FIRST).exists())
+    assert runtime._late_clips == {}
 
 
 def test_a_finished_match_keeps_its_segments_until_its_last_looks_are_done(tmp_path: Path, monkeypatch) -> None:
