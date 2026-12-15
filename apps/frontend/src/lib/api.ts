@@ -8,6 +8,8 @@ export type FieldContext = {
   camera_status: 'live' | 'ready' | 'offline';
   active_session_id: string | null;
   recording_status: 'idle' | 'starting' | 'recording' | 'stopping';
+  /** The club computer runs on its battery: no match starts until it is plugged in. */
+  computer_on_battery?: boolean;
 };
 
 export type SessionResponse = {
@@ -228,7 +230,7 @@ export type OwnerField = {
   active_session_id: string | null;
   recording: OwnerRecordingState;
 };
-export type OwnerCamera = { id: string; field_id: string; name: string; serial_number: string; host: string; rtsp_port: number; username: string; password_configured: boolean; agent_linked: boolean; agent_last_seen_at?: string | null; stream_path: string; stream_url: string; status: 'live' | 'ready' | 'offline'; offline_reason?: 'computer' | 'camera' | 'starting' | null; last_seen: string; detector_status: string; detector_fps: number; detector_last_frame_at: string | null; detector_preset?: DetectorPreset; agent_version?: string | null; recording_error?: string | null };
+export type OwnerCamera = { id: string; field_id: string; name: string; serial_number: string; host: string; rtsp_port: number; username: string; password_configured: boolean; agent_linked: boolean; agent_last_seen_at?: string | null; stream_path: string; stream_url: string; status: 'live' | 'ready' | 'offline'; offline_reason?: 'computer' | 'camera' | 'starting' | null; last_seen: string; detector_status: string; detector_fps: number; detector_last_frame_at: string | null; detector_preset?: DetectorPreset; agent_version?: string | null; recording_error?: string | null; /** How the club computer is powered; null when it did not say (no battery) or said it too long ago. */ power?: { on_battery: boolean; battery_percent: number | null } | null };
 export type DetectorPreset = 'balanced' | 'strict' | 'sensitive';
 export type OwnerProfile = OwnerUser & { phone: string; timezone: string };
 export type WhatsAppConnection = {

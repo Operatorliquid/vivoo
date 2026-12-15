@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { Avatar, Button, Icon, ThemeToggle, useTheme } from '@courtvision/design-system';
 import { Brand } from '../components/Brand';
 import { NotificationList } from '../components/NotificationList';
+import { PowerGate } from './PowerGate';
 import { QuickSearch } from '../components/QuickSearch';
 import { goToSection } from './routes';
 import type { ConsoleSection } from './routes';
@@ -205,6 +206,8 @@ export function ConsoleShell({
             </section>
           </>
         ) : null}
+
+        <PowerGate fields={data.fields} />
 
         <main className="canvas" id="contenido" tabIndex={-1}>{children}</main>
 

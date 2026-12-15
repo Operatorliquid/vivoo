@@ -45,6 +45,10 @@ MAX_SESSION_DURATION = timedelta(minutes=90)
 FULL_RECORDING_RETENTION = timedelta(days=7)
 PLAYER_ACCESS_TTL = timedelta(hours=max(1, int(os.getenv("PLAYER_ACCESS_TTL_HOURS", "168"))))
 AGENT_HEARTBEAT_TIMEOUT = timedelta(seconds=max(60, int(os.getenv("AGENT_HEARTBEAT_TIMEOUT_SECONDS", "95"))))
+# How long the club computer's last word about its power is believed. It reports
+# about once a minute; past this it is "unknown", and unknown never blocks a match.
+AGENT_POWER_FRESH = timedelta(seconds=150)
+UNPLUGGED_DETAIL = "La computadora del club está desenchufada. Pedile al personal que la enchufe para poder empezar el partido."
 AGENT_STARTING_SECONDS = 120
 FALLBACK_JOB = "fallback_recording"
 HIGHLIGHT_MAX_AFTER = timedelta(seconds=15)
@@ -582,6 +586,7 @@ class LocalStore:
             "camera_status": camera_status,
             "active_session_id": active.id if active else None,
             "recording_status": recording_status,
+            "computer_on_battery": self._computer_unplugged(camera),
         }
 
     def _field_view(self, field: dict[str, object]) -> dict[str, object]:
@@ -648,6 +653,25 @@ class LocalStore:
             self._persist_runtime()
 
     @staticmethod
+    def _computer_power(camera: dict[str, object] | None) -> dict[str, object] | None:
+        """What the club computer last said about its power; None when it did not say or said it too long ago."""
+        note = camera.get("agent_power") if camera else None
+        if not isinstance(note, dict):
+            return None
+        try:
+            at = datetime.fromisoformat(str(note.get("at")))
+        except ValueError:
+            return None
+        if datetime.now(timezone.utc) - at > AGENT_POWER_FRESH:
+            return None
+        return {"on_battery": bool(note.get("on_battery")), "battery_percent": note.get("battery_percent")}
+
+    @classmethod
+    def _computer_unplugged(cls, camera: dict[str, object] | None) -> bool:
+        power = cls._computer_power(camera)
+        return bool(power and power["on_battery"])
+
+    @staticmethod
     def _camera_heartbeat_at(camera: dict[str, object]) -> datetime | None:
         value = camera.get("agent_last_seen_at") or camera.get("detector_last_frame_at")
         if not value:
@@ -709,6 +733,8 @@ class LocalStore:
         view["password_configured"] = bool(view.get("password"))
         view.pop("password", None)
         view.pop("agent_token_hash", None)
+        view.pop("agent_power", None)
+        view["power"] = cls._computer_power(camera)
         return view
 
     def owner_clubs(self, owner_id: str) -> list[dict[str, object]]:
@@ -1037,6 +1063,15 @@ class LocalStore:
         self._note_agent_silence(camera, received_at, health)
         if health is not None:
             camera["agent_health"] = health
+            # A notebook on its battery slows itself down until the gesture AI
+            # is useless (3 FPS at 20%), and then switches off mid-match. A
+            # computer without a battery sends no "power" and is never held.
+            power = health.get("power")
+            camera["agent_power"] = {
+                "on_battery": bool(power.get("on_battery")),
+                "battery_percent": power.get("battery_percent") if isinstance(power.get("battery_percent"), int) else None,
+                "at": received_at.isoformat(),
+            } if isinstance(power, dict) else None
         health_log.record(str(camera["id"]), {
             "version": agent_version, "status": camera_status,
             "session": str(active_session_id) if active_session_id else None,
@@ -1101,6 +1136,8 @@ class LocalStore:
             raise HTTPException(status_code=409, detail="La cancha necesita una cámara disponible")
         field_uuid = self._field_uuid(str(field_record["field_token"]))
         active = self._active_session(field_id=field_uuid)
+        if active is None and self._computer_unplugged(camera):
+            raise HTTPException(status_code=409, detail="Enchufá la computadora del club para poder empezar el partido.")
         if active is None:
             camera_uuid = CAMERA_IDS.get(str(camera["id"]), uuid5(NAMESPACE_URL, f"courtvision:camera:{camera['id']}"))
             active = SessionRecord(
@@ -1569,6 +1606,9 @@ class LocalStore:
             raise HTTPException(status_code=409, detail="Esta cancha no está disponible para iniciar un partido")
         if context["camera_id"] is None or context["camera_status"] == "offline":
             raise HTTPException(status_code=409, detail="Esta cancha no tiene una cámara disponible")
+        # No match starts on battery. One already being played is left alone.
+        if context["computer_on_battery"]:
+            raise HTTPException(status_code=409, detail=UNPLUGGED_DETAIL)
 
         now = datetime.now(timezone.utc)
         player = PlayerRecord(uuid4(), request.display_name, request.phone_e164, request.messaging_consent)

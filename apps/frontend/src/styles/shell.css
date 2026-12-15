@@ -346,6 +346,109 @@
 .toast button { color: var(--text-on-inverse-muted); }
 .toast button:hover { color: var(--text-on-inverse); }
 
+/* --- Computadora desenchufada ------------------------------------------------------
+   En la app del club ocupa toda la pantalla: no hay nada útil que hacer antes
+   de enchufarla. Tiene que leerse desde lejos, de pie, al lado de la cancha.
+   En cualquier otro dispositivo es un aviso, arriba del contenido. */
+.power-notice { margin-bottom: 0; }
+
+.power-gate {
+  position: fixed; inset: 0;
+  z-index: calc(var(--z-dialog) + 10);
+  display: grid;
+  place-items: center;
+  padding: var(--space-6);
+  overflow-y: auto;
+  background: var(--surface-glass-strong);
+  backdrop-filter: blur(26px) saturate(140%);
+  animation: cv-fade var(--dur-base) var(--ease-out);
+}
+.power-gate__panel {
+  width: min(640px, 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-5);
+  padding: var(--space-12) var(--space-10);
+  text-align: center;
+  background: var(--surface-raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-dialog);
+  outline: none;
+  animation: cv-dialog-in var(--dur-slow) var(--ease-out);
+}
+.power-gate__mark {
+  display: grid; place-items: center;
+  width: 104px; height: 104px;
+  border-radius: var(--radius-round);
+  background: var(--danger-50);
+  color: var(--danger-600);
+}
+.power-gate h1 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(32px, 5vw, 46px);
+  font-weight: 800;
+  letter-spacing: -.03em;
+  line-height: 1.08;
+  color: var(--text-primary);
+}
+.power-gate__lead {
+  margin: 0;
+  max-width: 30em;
+  font-size: var(--text-heading);
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+.power-gate__facts {
+  list-style: none;
+  margin: 0;
+  padding: var(--space-4) var(--space-5);
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  text-align: left;
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+}
+.power-gate__facts li {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  font-size: var(--text-body);
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+.power-gate__facts .cv-icon { flex: none; margin-top: 2px; color: var(--text-muted); }
+.power-gate__facts .is-urgent { font-weight: 700; color: var(--danger-600); }
+.power-gate__facts .is-urgent .cv-icon { color: var(--danger-600); }
+.power-gate__foot {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+.power-gate__foot i {
+  width: 8px; height: 8px; flex: none;
+  border-radius: var(--radius-round);
+  background: var(--danger-500);
+  animation: power-gate-wait 1.6s var(--ease-in-out) infinite;
+}
+@keyframes power-gate-wait { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) {
+  .power-gate, .power-gate__panel, .power-gate__foot i { animation: none; }
+}
+@media (max-width: 560px) {
+  .power-gate { padding: var(--space-4); }
+  .power-gate__panel { padding: var(--space-8) var(--space-5); gap: var(--space-4); }
+  .power-gate__mark { width: 84px; height: 84px; }
+}
+
 /* ==========================================================================
    Responsive
    ========================================================================== */

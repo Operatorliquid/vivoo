@@ -39,6 +39,8 @@ export function QrPage() {
   const [cameraStatus, setCameraStatus] = useState<'live' | 'ready' | 'offline'>('live');
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [recordingStatus, setRecordingStatus] = useState<'idle' | 'starting' | 'recording' | 'stopping'>('idle');
+  // The club computer runs on its battery: the platform starts no match until it is plugged in.
+  const [unplugged, setUnplugged] = useState(false);
   const [messagingConsent, setMessagingConsent] = useState(true);
   const [mates, setMates] = useState<Mate[]>([]);
   const [matesConsent, setMatesConsent] = useState(false);
@@ -63,6 +65,7 @@ export function QrPage() {
         setCameraStatus(context.camera_status);
         setActiveSessionId(context.active_session_id);
         setRecordingStatus(context.recording_status);
+        setUnplugged(Boolean(context.computer_on_battery));
         setApiError('');
       } catch {
         if (initial && !disposed) setApiError('No pudimos leer el estado de esta cancha. Avisale al personal del club.');
@@ -79,6 +82,9 @@ export function QrPage() {
   }, [fieldToken]);
 
   const available = Boolean(fieldToken) && !apiError && fieldStatus === 'active' && cameraStatus !== 'offline';
+  // Only where a match could otherwise start: a court that is closed or without
+  // signal already says so, and that is the first thing to solve there.
+  const held = loaded && available && unplugged;
   const phoneDigits = phone.replace(/\D/g, '');
   const normalizedPhone = normalizeWhatsAppPhone(phone);
   // Rows left empty are ignored; a row with anything in it needs a valid number.
@@ -147,30 +153,42 @@ export function QrPage() {
                 Sin instalar nada.
               </p>
 
-              <div className={`court-state court-state--${available ? recordingCopy.state : 'offline'}`}>
-                <span className="court-state__mark" aria-hidden="true"><Icon name="camera" size={18} /></span>
-                <div>
-                  <b>
-                    {!loaded ? 'Consultando la cancha…'
-                      : !available ? `${fieldName || 'La cancha'} no está disponible`
-                      : recordingCopy.title}
-                  </b>
-                  <small>
-                    {!loaded ? 'Un segundo.' : available ? recordingCopy.detail : 'Consultá con el personal del club.'}
-                  </small>
+              {held ? (
+                <div className="court-state court-state--offline" role="status">
+                  <span className="court-state__mark" aria-hidden="true"><Icon name="unplug" size={18} /></span>
+                  <div>
+                    <b>Falta enchufar la computadora del club</b>
+                    <small>Avisale al personal: hasta que la enchufen no se puede empezar el partido.</small>
+                  </div>
+                  <StatusPill state="offline">Desenchufada</StatusPill>
                 </div>
-                {loaded ? (
-                  <StatusPill state={available ? recordingCopy.state : 'offline'} pulse={available && recordingStatus === 'recording'}>
-                    {available ? recordingCopy.pill : 'Sin señal'}
-                  </StatusPill>
-                ) : null}
-              </div>
+              ) : (
+                <div className={`court-state court-state--${available ? recordingCopy.state : 'offline'}`}>
+                  <span className="court-state__mark" aria-hidden="true"><Icon name="camera" size={18} /></span>
+                  <div>
+                    <b>
+                      {!loaded ? 'Consultando la cancha…'
+                        : !available ? `${fieldName || 'La cancha'} no está disponible`
+                        : recordingCopy.title}
+                    </b>
+                    <small>
+                      {!loaded ? 'Un segundo.' : available ? recordingCopy.detail : 'Consultá con el personal del club.'}
+                    </small>
+                  </div>
+                  {loaded ? (
+                    <StatusPill state={available ? recordingCopy.state : 'offline'} pulse={available && recordingStatus === 'recording'}>
+                      {available ? recordingCopy.pill : 'Sin señal'}
+                    </StatusPill>
+                  ) : null}
+                </div>
+              )}
 
               {apiError ? <p className="public__error" role="alert">{apiError}</p> : null}
 
-              <Button variant="primary" disabled={!available || !loaded} iconAfter="arrowRight" onClick={() => setStep('form')}>
-                {available ? 'Entrar al partido' : 'Cancha no disponible'}
+              <Button variant="primary" disabled={!available || !loaded || held} iconAfter={held ? undefined : 'arrowRight'} onClick={() => setStep('form')}>
+                {held ? 'Esperando que la enchufen' : available ? 'Entrar al partido' : 'Cancha no disponible'}
               </Button>
+              {held ? <p className="public__fine"><Icon name="refresh" size={13} /> Esta pantalla se habilita sola cuando la enchufen.</p> : null}
               <p className="public__fine"><Icon name="check" size={13} /> Sin app, sin contraseña. Tus videos son privados.</p>
             </>
           ) : null}
@@ -238,8 +256,13 @@ export function QrPage() {
               </div>
 
               {apiError ? <p className="public__error" role="alert">{apiError}</p> : null}
+              {held && !apiError ? (
+                <p className="public__error" role="alert">
+                  La computadora del club está desenchufada. Pedile al personal que la enchufe: tus datos quedan cargados y el botón se habilita solo.
+                </p>
+              ) : null}
 
-              <Button variant="primary" disabled={!formValid} loading={submitting} iconAfter="arrowRight" onClick={() => void handleStart()}>
+              <Button variant="primary" disabled={!formValid || held} loading={submitting} iconAfter="arrowRight" onClick={() => void handleStart()}>
                 Confirmar y jugar
               </Button>
               <p className="public__fine"><Icon name="check" size={13} /> Podés pedir que borremos tus videos cuando quieras.</p>

@@ -18,6 +18,8 @@ class FieldContext(BaseModel):
     camera_status: Literal["live", "ready", "offline"] = "offline"
     active_session_id: UUID | None = None
     recording_status: Literal["idle", "starting", "recording", "stopping"] = "idle"
+    # The club computer says it runs on its battery: no match starts until it is plugged in.
+    computer_on_battery: bool = False
 
 
 def normalize_whatsapp_phone(value: object) -> str:
