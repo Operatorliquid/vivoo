@@ -7,6 +7,7 @@ const http = require('node:http');
 const https = require('node:https');
 const os = require('node:os');
 const path = require('node:path');
+const { offlinePage, wantsPage } = require('./offline-page.cjs');
 
 const DASHBOARD_URL = process.env.COURTVISION_DASHBOARD_URL || 'https://appvivoo.com';
 const LOCAL_DASHBOARD_PORT = 8780;
@@ -509,7 +510,22 @@ function startDashboardProxy() {
       });
       upstream.on('error', (error) => {
         log(`Proxy del dashboard: ${error.message}`);
-        if (!response.headersSent) response.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
+        if (response.headersSent) {
+          response.end();
+          return;
+        }
+        if (wantsPage(request)) {
+          // The window itself: a page that keeps trying until the server answers.
+          const page = offlinePage();
+          response.writeHead(503, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Content-Length': Buffer.byteLength(page),
+            'Cache-Control': 'no-store',
+          });
+          response.end(page);
+          return;
+        }
+        response.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
         response.end('vivoo no pudo conectarse con el servidor.');
       });
       request.pipe(upstream);
