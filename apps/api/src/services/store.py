@@ -48,7 +48,11 @@ AGENT_HEARTBEAT_TIMEOUT = timedelta(seconds=max(60, int(os.getenv("AGENT_HEARTBE
 # How long the club computer's last word about its power is believed. It reports
 # about once a minute; past this it is "unknown", and unknown never blocks a match.
 AGENT_POWER_FRESH = timedelta(seconds=150)
-UNPLUGGED_DETAIL = "La computadora del club está desenchufada. Pedile al personal que la enchufe para poder empezar el partido."
+# On battery the club keeps working (with a warning in its app) until the
+# battery goes under this: then no match starts until it is plugged in. At 20%
+# Windows turns its battery saver on and the gesture AI falls to 3 FPS.
+BATTERY_BLOCK_PERCENT = 30
+UNPLUGGED_DETAIL = "La computadora del club tiene poca batería. Pedile al personal que la enchufe para poder empezar el partido."
 AGENT_STARTING_SECONDS = 120
 FALLBACK_JOB = "fallback_recording"
 HIGHLIGHT_MAX_AFTER = timedelta(seconds=15)
@@ -586,7 +590,8 @@ class LocalStore:
             "camera_status": camera_status,
             "active_session_id": active.id if active else None,
             "recording_status": recording_status,
-            "computer_on_battery": self._computer_unplugged(camera),
+            "computer_on_battery": self._computer_on_battery(camera),
+            "computer_battery_low": self._computer_unplugged(camera),
         }
 
     def _field_view(self, field: dict[str, object]) -> dict[str, object]:
@@ -667,9 +672,18 @@ class LocalStore:
         return {"on_battery": bool(note.get("on_battery")), "battery_percent": note.get("battery_percent")}
 
     @classmethod
-    def _computer_unplugged(cls, camera: dict[str, object] | None) -> bool:
+    def _computer_on_battery(cls, camera: dict[str, object] | None) -> bool:
         power = cls._computer_power(camera)
         return bool(power and power["on_battery"])
+
+    @classmethod
+    def _computer_unplugged(cls, camera: dict[str, object] | None) -> bool:
+        """On its battery and under BATTERY_BLOCK_PERCENT: no match starts. A level it did not say never blocks."""
+        power = cls._computer_power(camera)
+        if not (power and power["on_battery"]):
+            return False
+        percent = power.get("battery_percent")
+        return isinstance(percent, int) and percent < BATTERY_BLOCK_PERCENT
 
     @staticmethod
     def _camera_heartbeat_at(camera: dict[str, object]) -> datetime | None:
@@ -1607,7 +1621,7 @@ class LocalStore:
         if context["camera_id"] is None or context["camera_status"] == "offline":
             raise HTTPException(status_code=409, detail="Esta cancha no tiene una cámara disponible")
         # No match starts on battery. One already being played is left alone.
-        if context["computer_on_battery"]:
+        if context["computer_battery_low"]:
             raise HTTPException(status_code=409, detail=UNPLUGGED_DETAIL)
 
         now = datetime.now(timezone.utc)

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { courtNames, localCameraIdsOf, lowestBattery, unpluggedCourts } from './PowerGate';
+import { courtNames, localCameraIdsOf, lowBatteryCourts, lowestBattery, unpluggedCourts } from './PowerGate';
 import type { OwnerField } from '../lib/api';
 
 function court(id: string, power: { on_battery: boolean; battery_percent: number | null } | null | undefined): OwnerField {
@@ -38,5 +38,13 @@ describe('la computadora del club desenchufada', () => {
     expect(localCameraIdsOf({ cameras: [{ agent: { camera_id: 'camera-a' } }, { agent: { camera_id: 'camera-b' } }, { agent: {} }] })).toEqual(['camera-a', 'camera-b']);
     expect(localCameraIdsOf(null)).toEqual([]);
     expect(localCameraIdsOf({ agent: { camera_id: '' } })).toEqual([]);
+  });
+});
+
+describe('con batería: avisa; con menos de 30%: frena', () => {
+  it('solo frena por debajo de 30% y si se sabe el nivel', () => {
+    const levels = [court('a', { on_battery: true, battery_percent: 90 }), court('b', { on_battery: true, battery_percent: 30 }),
+      court('c', { on_battery: true, battery_percent: 29 }), court('d', { on_battery: true, battery_percent: null })];
+    expect(lowBatteryCourts(unpluggedCourts(levels)).map((field) => field.id)).toEqual(['c']);
   });
 });

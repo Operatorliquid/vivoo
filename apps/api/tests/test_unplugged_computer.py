@@ -1,4 +1,4 @@
-"""No match starts while the club computer runs on its battery.
+"""No match starts while the club computer runs on a low battery (under 30%).
 
 A notebook on battery slows itself down until the gesture AI is useless
 (3 FPS once Windows turns its battery saver on at 20%) and then switches off
@@ -50,9 +50,10 @@ def _end_matches() -> None:
 def test_the_qr_does_not_start_a_match_on_battery_and_does_once_plugged_in() -> None:
     _end_matches()
     _report({'on_battery': True, 'battery_percent': 28, 'battery_saver': False})
-    assert client.get('/public/fields/demo-field-02').json()['computer_on_battery'] is True
+    context = client.get('/public/fields/demo-field-02').json()
+    assert context['computer_on_battery'] is True and context['computer_battery_low'] is True
     held = _start('unplugged-01')
-    assert held.status_code == 409 and 'desenchufada' in held.json()['detail']
+    assert held.status_code == 409 and 'poca batería' in held.json()['detail']
 
     _report({'on_battery': False, 'battery_percent': 29, 'battery_saver': False})
     assert client.get('/public/fields/demo-field-02').json()['computer_on_battery'] is False
@@ -62,10 +63,10 @@ def test_the_qr_does_not_start_a_match_on_battery_and_does_once_plugged_in() -> 
 
 def test_the_club_sees_the_power_of_its_computer_and_cannot_start_either() -> None:
     _end_matches()
-    _report({'on_battery': True, 'battery_percent': 61, 'battery_saver': False})
+    _report({'on_battery': True, 'battery_percent': 21, 'battery_saver': False})
     headers = _owner()
     field = next(item for item in client.get('/owner/fields', headers=headers).json()['items'] if item['id'] == 'field-02')
-    assert field['camera']['power'] == {'on_battery': True, 'battery_percent': 61}
+    assert field['camera']['power'] == {'on_battery': True, 'battery_percent': 21}
     assert 'agent_power' not in field['camera']
     held = client.post('/owner/fields/field-02/recording/start', headers=headers)
     assert held.status_code == 409 and 'Enchufá' in held.json()['detail']
@@ -80,9 +81,9 @@ def test_a_match_being_played_is_not_cut_when_the_charger_comes_out() -> None:
     _report({'on_battery': False, 'battery_percent': 90, 'battery_saver': False})
     started = _start('unplugged-02')
     assert started.status_code == 201
-    _report({'on_battery': True, 'battery_percent': 88, 'battery_saver': False})
+    _report({'on_battery': True, 'battery_percent': 25, 'battery_saver': False})
     context = client.get('/public/fields/demo-field-02').json()
-    assert context['active_session_id'] == started.json()['session_id'] and context['computer_on_battery'] is True
+    assert context['active_session_id'] == started.json()['session_id'] and context['computer_battery_low'] is True
     # The same scan sent again (a retry on a bad connection) still answers.
     assert _start('unplugged-02').status_code == 201
     # A team-mate can still join the match being played.
@@ -106,16 +107,35 @@ def test_what_is_not_known_never_blocks_a_match() -> None:
 
     # It said "on battery" and then stopped saying anything for too long:
     # the last word is no longer believed.
-    _report({'on_battery': True, 'battery_percent': 40, 'battery_saver': False})
+    _report({'on_battery': True, 'battery_percent': 12, 'battery_saver': False})
     camera['agent_power']['at'] = (datetime.now(timezone.utc) - AGENT_POWER_FRESH - timedelta(seconds=5)).isoformat()
     assert store._computer_power(camera) is None
-    assert client.get('/public/fields/demo-field-02').json()['computer_on_battery'] is False
+    assert client.get('/public/fields/demo-field-02').json()['computer_battery_low'] is False
 
     # A report without the health part keeps what was last said.
-    _report({'on_battery': True, 'battery_percent': 40, 'battery_saver': False})
+    _report({'on_battery': True, 'battery_percent': 12, 'battery_saver': False})
     response = client.post('/agent/heartbeat', json={
         'device_id': 'CV-PTZ-002', 'observed_at': datetime.now(timezone.utc).isoformat(),
         'camera_status': 'online', 'agent_version': '0.9.21',
     }, headers=AGENT)
     assert response.status_code == 204 and store._computer_unplugged(camera) is True
     _report({'on_battery': False, 'battery_percent': 41, 'battery_saver': False})
+
+
+def test_on_battery_with_charge_left_the_club_keeps_playing() -> None:
+    """Garza (21 Dec 2026): over 50% it works and warns; under 30% it stops until plugged in."""
+    _end_matches()
+    for percent in (90, 50, 30):
+        _report({'on_battery': True, 'battery_percent': percent, 'battery_saver': False})
+        context = client.get('/public/fields/demo-field-02').json()
+        assert context['computer_on_battery'] is True and context['computer_battery_low'] is False
+        started = _start(f'battery-{percent}')
+        assert started.status_code == 201, percent
+        _end_matches()
+    _report({'on_battery': True, 'battery_percent': 29, 'battery_saver': False})
+    assert _start('battery-29').status_code == 409
+    # On battery without a level said: never blocked.
+    _report({'on_battery': True, 'battery_saver': False})
+    assert _start('battery-unknown').status_code == 201
+    _end_matches()
+    _report({'on_battery': False, 'battery_percent': 40, 'battery_saver': False})

@@ -39,7 +39,7 @@ export function QrPage() {
   const [cameraStatus, setCameraStatus] = useState<'live' | 'ready' | 'offline'>('live');
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [recordingStatus, setRecordingStatus] = useState<'idle' | 'starting' | 'recording' | 'stopping'>('idle');
-  // The club computer runs on its battery: the platform starts no match until it is plugged in.
+  // The club computer runs on a low battery: the platform starts no match until it is plugged in.
   const [unplugged, setUnplugged] = useState(false);
   const [messagingConsent, setMessagingConsent] = useState(true);
   const [mates, setMates] = useState<Mate[]>([]);
@@ -65,7 +65,7 @@ export function QrPage() {
         setCameraStatus(context.camera_status);
         setActiveSessionId(context.active_session_id);
         setRecordingStatus(context.recording_status);
-        setUnplugged(Boolean(context.computer_on_battery));
+        setUnplugged(Boolean(context.computer_battery_low));
         setApiError('');
       } catch {
         if (initial && !disposed) setApiError('No pudimos leer el estado de esta cancha. Avisale al personal del club.');
@@ -157,10 +157,10 @@ export function QrPage() {
                 <div className="court-state court-state--offline" role="status">
                   <span className="court-state__mark" aria-hidden="true"><Icon name="unplug" size={18} /></span>
                   <div>
-                    <b>Falta enchufar la computadora del club</b>
+                    <b>La computadora del club tiene poca batería</b>
                     <small>Avisale al personal: hasta que la enchufen no se puede empezar el partido.</small>
                   </div>
-                  <StatusPill state="offline">Desenchufada</StatusPill>
+                  <StatusPill state="offline">Batería baja</StatusPill>
                 </div>
               ) : (
                 <div className={`court-state court-state--${available ? recordingCopy.state : 'offline'}`}>
@@ -258,7 +258,7 @@ export function QrPage() {
               {apiError ? <p className="public__error" role="alert">{apiError}</p> : null}
               {held && !apiError ? (
                 <p className="public__error" role="alert">
-                  La computadora del club está desenchufada. Pedile al personal que la enchufe: tus datos quedan cargados y el botón se habilita solo.
+                  La computadora del club tiene poca batería. Pedile al personal que la enchufe: tus datos quedan cargados y el botón se habilita solo.
                 </p>
               ) : null}
 

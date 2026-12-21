@@ -12,6 +12,17 @@ export function unpluggedCourts(fields: OwnerField[], localCameraIds: string[] |
   });
 }
 
+/** Under this the club cannot start matches until it plugs the computer in (the platform says the same). */
+export const BATTERY_BLOCK_PERCENT = 30;
+
+/** On battery and under BATTERY_BLOCK_PERCENT. A level the computer did not say never blocks. */
+export function lowBatteryCourts(fields: OwnerField[]): OwnerField[] {
+  return fields.filter((field) => {
+    const percent = field.camera?.power?.battery_percent;
+    return typeof percent === 'number' && percent < BATTERY_BLOCK_PERCENT;
+  });
+}
+
 /** "Cancha 1", "Cancha 1 y Cancha 2", "Cancha 1, Cancha 2 y Cancha 3". */
 export function courtNames(fields: OwnerField[]): string {
   const names = fields.map((field) => field.name);
@@ -71,7 +82,10 @@ export function PowerGate({ fields }: { fields: OwnerField[] }) {
   }, []);
 
   const unplugged = unpluggedCourts(fields, desktop ? localCameraIds : null);
-  const blocking = desktop && unplugged.length > 0;
+  const low = lowBatteryCourts(unplugged);
+  // With charge left the club keeps working and is told to plug it in; under 30%
+  // the club app is taken until somebody does (Garza, 21 Dec 2026).
+  const blocking = desktop && low.length > 0;
 
   useEffect(() => {
     if (!blocking) return undefined;
@@ -93,13 +107,15 @@ export function PowerGate({ fields }: { fields: OwnerField[] }) {
   const battery = lowestBattery(unplugged);
   const playing = unplugged.filter((field) => field.recording.status === 'recording' || field.recording.status === 'starting');
 
-  if (!desktop) {
+  if (!blocking) {
+    const stopped = low.length > 0;
     return (
       <div className="power-notice">
-        <Banner tone="error" title={`La computadora de ${courtNames(unplugged)} está desenchufada`}>
-          {battery !== null ? `Le queda ${battery}% de batería. ` : ''}
-          No se pueden empezar partidos hasta que la enchufen
-          {playing.length > 0 ? ', y el partido que se está grabando se pierde si se apaga.' : '.'}
+        <Banner tone={stopped ? 'error' : 'warning'} title={`Enchufá la computadora de ${courtNames(unplugged)}`}>
+          Está funcionando con la batería{battery !== null ? ` y le queda ${battery}%` : ''}.{' '}
+          {stopped
+            ? `No se pueden empezar partidos hasta que la enchufen${playing.length > 0 ? ', y el partido que se está grabando se pierde si se apaga.' : '.'}`
+            : `Con menos de ${BATTERY_BLOCK_PERCENT}% no se van a poder empezar partidos.`}
         </Banner>
       </div>
     );
@@ -111,8 +127,7 @@ export function PowerGate({ fields }: { fields: OwnerField[] }) {
         <span className="power-gate__mark" aria-hidden="true"><Icon name="unplug" size={44} /></span>
         <h1 id="power-gate-title">Enchufá la computadora</h1>
         <p id="power-gate-detail" className="power-gate__lead">
-          Está funcionando con la batería{battery !== null ? ` y le queda ${battery}%` : ''}.
-          Para usar vivoo tiene que estar enchufada.
+          Le queda {battery}% de batería. Con menos de {BATTERY_BLOCK_PERCENT}% vivoo no funciona hasta que la enchufen.
         </p>
         <ul className="power-gate__facts">
           <li><Icon name="close" size={16} /> No se pueden empezar partidos.</li>

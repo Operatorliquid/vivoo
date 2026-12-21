@@ -10,6 +10,8 @@ export type FieldContext = {
   recording_status: 'idle' | 'starting' | 'recording' | 'stopping';
   /** The club computer runs on its battery: no match starts until it is plugged in. */
   computer_on_battery?: boolean;
+  /** On battery and under 30%: no match starts until it is plugged in. */
+  computer_battery_low?: boolean;
 };
 
 export type SessionResponse = {
