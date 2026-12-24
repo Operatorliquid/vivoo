@@ -5,7 +5,7 @@ requires-python = ">=3.12"
 dependencies = []
 
 [project.optional-dependencies]
-vision = ["ultralytics==8.4.137", "openvino==2026.5.0"]
+vision = ["ultralytics==8.4.223", "openvino==2026.5.0"]
 
 [project.scripts]
 courtvision-edge = "main:main"
